@@ -22,5 +22,15 @@ and add it to the release by hand.
 
 ## Signing the iPhone app
 
-GitHub builds the iPhone app unsigned. To install it on a phone, open the project in Xcode and choose your team. To hand it to
-others you need a paid Apple developer account: archive the app in Xcode and send it to TestFlight or the App Store.
+`ios/sign.sh` signs the app with Apple's `codesign`, on GitHub as well as on your own Mac. An iPhone only opens the app if the
+signature comes from an Apple developer account and the phone is listed in the provisioning profile. Give both to GitHub once:
+
+| Secret | Value |
+|---|---|
+| `IOS_CERTIFICATE` | your certificate with its private key, exported from Keychain Access as a `.p12` file, as text: `base64 < certificate.p12` |
+| `IOS_CERTIFICATE_PASSWORD` | the password you chose for that file |
+| `IOS_PROFILE` | the provisioning profile as text: `base64 < prally.mobileprovision` |
+
+Without these secrets the app gets an ad hoc signature, which an ordinary iPhone refuses.
+
+To hand the app to anybody at all, archive it in Xcode and send it to TestFlight or the App Store.

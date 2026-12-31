@@ -71,32 +71,80 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: android, path: out, if-no-files-found: error }
 
-  iphone:
-    name: iPhone
-    runs-on: macos-26
-    timeout-minutes: 45
+  # Blood runs on Macs with Apple's chips only, and GitHub has few of those. So Linux compiles the game, and any Mac does the rest.
+  iphone-library:
+    name: Game for iPhone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/blood
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang llvm-18
+      - run: sudo ln -sf /usr/bin/llvm-libtool-darwin-18 /usr/bin/libtool
+      - run: sh ios/library-linux.sh library
+      - uses: actions/upload-artifact@v7
+        with: { name: iphone-library, path: library, if-no-files-found: error, retention-days: 3 }
+
+  iphone:
+    name: iPhone
+    needs: iphone-library
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: iphone-library, path: library }
       - name: Get Apple's shader compiler
         run: |
           xcodebuild -version
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Build for iPhone, unsigned
+      - name: Build
         run: |
           xcodebuild -project ios/Prally.xcodeproj -target Prally -configuration Release -sdk iphoneos \
-            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" CODE_SIGNING_ALLOWED=NO build
-          mkdir -p out Payload
-          cp -R build/Release-iphoneos/Prally.app Payload/
-          zip -qr out/prally-ios-unsigned.ipa Payload
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" PRALLY_LIBRARY="$PWD/library" CODE_SIGNING_ALLOWED=NO build
+      # With an Apple certificate among the repository secrets the app runs on every iPhone its profile lists. Copies of this
+      # repository and pull requests have none, and get an ad hoc signature.
+      - name: Sign with codesign
+        env:
+          CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE }}
+        run: |
+          mkdir out
+          if [ -n "$CERTIFICATE" ]; then
+            KEYS=$RUNNER_TEMP/signing.keychain-db; WORD=$(uuidgen)
+            printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/certificate.p12"
+            printf '%s' "$PROFILE" | base64 -d > "$RUNNER_TEMP/app.mobileprovision"
+            security create-keychain -p "$WORD" "$KEYS"
+            security unlock-keychain -p "$WORD" "$KEYS"
+            security import "$RUNNER_TEMP/certificate.p12" -P "$PASSWORD" -k "$KEYS" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -k "$WORD" "$KEYS" > /dev/null
+            security list-keychains -d user -s "$KEYS" login.keychain-db
+            SIGN_AS=$(security find-identity -p codesigning "$KEYS" | grep -oE '[0-9A-F]{40}' | head -1)
+            export SIGN_AS
+            sh ios/sign.sh build/Release-iphoneos/Prally.app out/prally-ios.ipa "$RUNNER_TEMP/app.mobileprovision"
+          else
+            sh ios/sign.sh build/Release-iphoneos/Prally.app out/prally-ios.ipa
+          fi
       - uses: actions/upload-artifact@v7
         with: { name: iphone, path: out, if-no-files-found: error }
-      - name: Build for the simulator
-        run: |
+
+  # Starts the app in the iPhone simulator. That does need one of the scarce Macs, so nothing waits for it.
+  simulator:
+    name: iPhone simulator
+    needs: iphone-library
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: iphone-library, path: library }
+      - run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - run: |
           xcodebuild -project ios/Prally.xcodeproj -target Prally -configuration Release -sdk iphonesimulator \
-            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" CODE_SIGNING_ALLOWED=NO build
-      - name: Start it in the simulator and take a picture
-        run: sh .github/simulator.sh build/Release-iphonesimulator/Prally.app pictures
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" PRALLY_LIBRARY="$PWD/library" CODE_SIGNING_ALLOWED=NO build
+      - run: sh .github/simulator.sh build/Release-iphonesimulator/Prally.app pictures
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: simulator, path: pictures, if-no-files-found: ignore }
@@ -119,7 +167,7 @@ jobs:
         run: |
           TAG=$GITHUB_REF_NAME
           mkdir files
-          cp built/web/prally-web.html built/iphone/prally-ios-unsigned.ipa files/
+          cp built/web/prally-web.html built/iphone/prally-ios.ipa files/
           if [ -f built/android/prally-android.apk ]; then cp built/android/prally-android.apk files/
           else echo "::warning::The secret ANDROID_KEY is not set. Add the APK to the release by hand: see docs/releasing.md"; fi
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "Prally ${TAG#v}" --notes-file "docs/releases/$TAG.md" --verify-tag

@@ -19,7 +19,7 @@ Everything is on the [releases page](https://github.com/shahamarclicko/prally/re
 | | How |
 |---|---|
 | **Android** | Copy `prally-android.apk` to a 64-bit phone with Android 9 or newer and open it. |
-| **iPhone** | Apple only lets signed apps run, and `prally-ios-unsigned.ipa` is not signed. Open `ios/Prally.xcodeproj` in Xcode with your own Apple ID and press Run, or sign the file with a sideloading tool. Needs iOS 17.4 or newer. |
+| **iPhone** | iPhones only open apps signed with an Apple certificate. `prally-ios.ipa` has an ad hoc signature, so sign it with your own: see the top of [`ios/sign.sh`](ios/sign.sh), or use a sideloading tool. Easier: open `ios/Prally.xcodeproj` in Xcode with your own Apple ID and press Run. Needs iOS 17.4 or newer. |
 | **Computer** | Open `prally-web.html` in a browser. It also runs on phones. |
 
 On a phone, put your thumb on the arrows to steer; the car accelerates by itself.
