@@ -1,0 +1,292 @@
+/// What the player hears. The rules of the race call `cue` when something happens. Once a frame `listen` sets the sounds
+/// that never stop, such as engines, and picks the tune. Apps only read these lists or hand them to the mixer.
+namespace prally
+
+/// Something that sounds once. `pitch` 1 is as recorded. `side` runs from -1, left, to 1, right.
+@repr(C) @derive(Copy)
+pub struct Cue { sound: u32, loud: f32, pitch: f32, side: f32 }
+
+/// Something that goes on sounding.
+@repr(C) @derive(Copy)
+pub struct Drone { loud: f32 = 0.0, pitch: f32 = 1.0, side: f32 = 0.0 }
+
+/// Which recording each drone plays: the player's engine twice, three rivals, then the ground, nitro and the place.
+pub const DRONES: u64 = 13
+pub const DRONE_SOUNDS: [u32; 13] = [S_ENGINE_LOW, S_ENGINE_HIGH, S_ENGINE_HIGH, S_ENGINE_HIGH, S_ENGINE_HIGH, S_SKID, S_ROUGH, S_NITRO, S_CROWD, S_COUNTRY, S_BELLS, S_MUD, S_RIVER]
+
+/// The tunes, as the apps number them.
+pub const NO_TUNE: u32 = 0
+pub const RACE_TUNE: u32 = 1
+pub const TITLE_TUNE: u32 = 2
+
+/// One car's engine: bangs a second, the gear, and seconds left of a gear change.
+@derive(Copy)
+pub struct Motor { revs: f32 = 84.0, gear: u64 = 0, shift: f32 = 0.0, far: f32 = 0.0 }
+
+pub struct Ears {
+    cues: Vec<Cue>
+    drones: [Drone; 13]
+    tune: u32
+    tune_loud: f32
+    tune_pitch: f32
+    /// The player's choices.
+    music: bool
+    effects: bool
+    motors: [Motor; 4]
+    /// Seconds before each of these may sound again.
+    knock: f32
+    brush: f32
+    honk: f32
+    moo: f32
+    wrong: f32
+    /// The music steps back for this many seconds, and how far back it is now, from 0 to 1.
+    room: f32
+    back: f32
+    /// Whether the player held the nitro button, and whether it burned, a moment ago.
+    pressed: bool
+    burned: bool
+    /// The last number of the countdown that was sounded.
+    count: u64
+}
+
+pub fn Ears.new() -> Ears {
+    Ears { cues: Vec.with_capacity<Cue>(32), drones: [Drone {}; 13], tune: TITLE_TUNE, tune_loud: 1.0, tune_pitch: 1.0, music: true, effects: true, motors: [Motor {}; 4], knock: 0.0, brush: 0.0, honk: 9.0, moo: 3.0, wrong: 0.0, room: 0.0, back: 0.0, pressed: false, burned: false, count: 0 }
+}
+
+/// How loud and on which side something at a place is heard. At `reach` metres it is half as loud as close by.
+fn Game.heard(g: Game, x: f32, y: f32, reach: f32) -> (f32, f32) {
+    let me = g.cars[0]
+    let dx = x - me.x
+    let dy = y - me.y
+    let far = std.f32.hypot(dx, dy)
+    if far > reach * 6.0 { return (0.0, 0.0) }
+    let k = far / reach
+    let l = g.view.lens
+    let side = (dx * l.rx + dy * l.ry) / (far + 5.0) * 0.85
+    (1.0 / (1.0 + k * k), std.f32.clamp(side, -0.85, 0.85))
+}
+
+fn cue(mut g: Game, sound: u32, loud: f32, pitch: f32, side: f32) {
+    // Behind the title the race goes on, but only just within earshot.
+    let k: f32 = if g.phase == .Title { 0.35 } else { 1.0 }
+    if !g.ears.effects || loud <= 0.02 || g.ears.cues.len() >= 24 { return }
+    g.ears.cues.push(Cue { sound, loud: loud * k, pitch, side })
+    if g.phase == .Racing && loud > 0.2 { g.ears.room = std.f32.max(g.ears.room, room_for(sound)) }
+}
+
+/// Seconds for which the music makes room for a sound.
+fn room_for(sound: u32) -> f32 {
+    if sound == S_MOO_A || sound == S_MOO_B || sound == S_MOO_C || sound == S_EAGLE { 1.7 }
+    else if sound == S_LAP || sound == S_LAST_LAP { 1.1 }
+    else if sound == S_BOOM_BIG || sound == S_BOOM || sound == S_SPLASH { 0.5 }
+    else { 0.0 }
+}
+
+fn cue_at(mut g: Game, sound: u32, x: f32, y: f32, reach: f32, loud: f32, pitch: f32) {
+    let at = g.heard(x, y, reach)
+    cue(mut g, sound, loud * at.0, pitch, at.1)
+}
+
+/// A little higher or lower every time, so that nothing sounds copied.
+fn vary(mut g: Game, by: f32) -> f32 { g.wild.between(1.0 - by, 1.0 + by) }
+
+/// Metal on metal, or on something solid. `hard` is how fast they met, in metres a second.
+fn knock(mut g: Game, x: f32, y: f32, hard: f32, soft: bool) {
+    if g.ears.knock > 0.0 { return }
+    g.ears.knock = 0.11
+    let pitch = vary(mut g, 0.1)
+    let which = if soft { S_THUD } else if hard > 17.0 { S_CRASH_BIG } else { S_CRASH }
+    cue_at(mut g, which, x, y, 16.0, std.f32.clamp(hard / 15.0, 0.25, 1.0), pitch)
+}
+
+/// Speeds at which the gearbox changes up.
+const TOPS: [f32; 5] = [11.0, 18.0, 26.0, 34.0, 60.0]
+
+/// Follows one engine through its gears. Returns how hard it works, from 0 to 1.
+fn turn_over(mut g: Game, i: u64, dt: f32) -> f32 {
+    let c = g.cars[i]
+    let m = g.ears.motors[i]
+    let v = std.f32.max(std.f32.abs(c.ahead()), c.speed() * 0.6)
+    m.shift = std.f32.max(0.0, m.shift - dt)
+    if v > TOPS[m.gear] && m.gear < 4 {
+        m.gear += 1
+        m.shift = 0.11
+        if i == 0 && g.phase == .Racing && g.wild.next() < 0.35 {
+            let pitch = vary(mut g, 0.08)
+            cue(mut g, S_BACKFIRE, 0.45, pitch, 0.0)
+        }
+    } else if m.gear > 0 && v < TOPS[m.gear - 1] * 0.86 { m.gear -= 1 }
+    let low: f32 = if m.gear == 0 { 0.0 } else { TOPS[m.gear - 1] }
+    let high: f32 = if m.gear == 4 { 46.0 } else { TOPS[m.gear] }
+    let part = std.f32.clamp((v - low) / (high - low), 0.0, 1.25)
+    let start: f32 = if m.gear == 0 { 84.0 } else { 128.0 }
+    let want = start + (212.0 - start) * part
+    let work: f32 = 1.0
+    if g.phase == .Countdown {
+        // Everyone plays with the throttle while they wait.
+        let beat = std.f32.fract(g.since * 1.05 + i.to_f32() * 0.27)
+        want = if beat < 0.42 { 178.0 + 9.0 * i.to_f32() } else { 86.0 }
+        work = 0.8
+    } else if c.wrecked > 0.0 {
+        want = 40.0
+        work = 0.0
+    } else if c.braking || c.finish > 0.0 { work = 0.55 }
+    else if m.shift > 0.0 { work = 0.35 }
+    if c.burning { want *= 1.07 }
+    if c.slip > 4.0 { want *= 1.03 }
+    // No engine holds a note. This one wavers with the road, more on rough ground.
+    let shake: f32 = if c.on_road { 0.012 } else { 0.03 }
+    let t = g.clock * 6.9 + i.to_f32() * 2.3
+    if g.phase != .Countdown { want *= 1.0 + shake * (std.f32.sin(t) + 0.7 * std.f32.sin(t * 2.37 + 1.0)) }
+    want = std.f32.min(want, 236.0)
+    m.revs += (want - m.revs) * (1.0 - fade(if g.phase == .Countdown { 6.0 } else { 15.0 }, dt))
+    g.ears.motors[i] = m
+    work
+}
+
+/// Sets every drone for this moment.
+fn listen(mut g: Game, dt: f32) {
+    if dt <= 0.0 { return }
+    g.ears.knock -= dt
+    g.ears.brush -= dt
+    g.ears.wrong -= dt
+    let out: [Drone; 13] = [Drone {}; 13]
+    let me = g.cars[0]
+    let live = g.phase == .Racing
+    // The player's own engine: one recording for slow turning, one for fast, blended in between.
+    let work = turn_over(mut g, 0, dt)
+    let revs = g.ears.motors[0].revs
+    let up = std.f32.clamp((revs - 98.0) / 50.0, 0.0, 1.0)
+    let blend = up * up * (3.0 - 2.0 * up)
+    out[0] = Drone { loud: std.f32.sqrt(1.0 - blend) * work, pitch: revs / ENGINE_LOW, side: 0.0 }
+    out[1] = Drone { loud: std.f32.sqrt(blend) * work, pitch: revs / ENGINE_HIGH, side: 0.0 }
+    let voices: [f32; 4] = [1.0, 0.92, 1.07, 1.14]
+    for i in 1..g.cars.len() {
+        let hard = turn_over(mut g, i, dt)
+        let c = g.cars[i]
+        let at = g.heard(c.x, c.y, 8.0)
+        let far = std.f32.hypot(c.x - me.x, c.y - me.y)
+        // Higher while it comes closer, lower while it goes away.
+        let away = std.f32.clamp((far - g.ears.motors[i].far) / dt, -40.0, 40.0)
+        g.ears.motors[i].far = far
+        out[1 + i] = Drone { loud: at.0 * hard * 0.8, pitch: g.ears.motors[i].revs / ENGINE_HIGH * voices[i] * (1.0 - away / 340.0), side: at.1 }
+    }
+    let speed = me.speed()
+    if me.wrecked <= 0.0 {
+        let slide = std.f32.clamp((me.slip - 3.0) / 8.0, 0.0, 1.0)
+        if me.dizzy > 0.0 && speed > 5.0 { slide = 1.0 }
+        if me.braking && speed > 12.0 { slide = std.f32.max(slide, 0.45) }
+        out[5] = Drone { loud: if me.on_road { slide } else { slide * 0.4 }, pitch: 0.92 + slide * 0.14 }
+        if !me.on_road { out[6] = Drone { loud: std.f32.clamp(speed / 22.0, 0.0, 1.0), pitch: 0.85 + speed / 110.0 } }
+        if me.burning { out[7] = Drone { loud: 1.0, pitch: 1.0 } }
+        out[11] = Drone { loud: me.mud * std.f32.clamp(speed / 16.0, 0.0, 1.0), pitch: 0.84 + speed / 130.0 }
+    }
+    // The village and the little fair by the pond are busy: voices and clapping.
+    let n = g.track.nodes.len()
+    let off = if me.node < n / 2 { me.node.to_f32() } else { (n - me.node).to_f32() }
+    let fans = std.f32.clamp((34.0 - off) / 20.0, 0.0, 1.0)
+    for r in g.track.rides { if r.kind == .Wheel { fans = std.f32.max(fans, 0.8 * g.heard(r.x, r.y, 22.0).0) } }
+    out[8] = Drone { loud: if g.phase == .Finished { 1.0 } else { fans }, pitch: 1.0 }
+    out[9] = Drone { loud: 1.0, pitch: 1.0 }
+    // The river, from the side it runs on.
+    let wet = g.track.river.away(me.x, me.y)
+    let k = std.f32.max(wet - 9.0, 0.0) / 11.0
+    if k < 6.0 {
+        let gx = g.track.river.away(me.x + 3.0, me.y) - g.track.river.away(me.x - 3.0, me.y)
+        let gy = g.track.river.away(me.x, me.y + 3.0) - g.track.river.away(me.x, me.y - 3.0)
+        let l = g.view.lens
+        out[12] = Drone { loud: 1.0 / (1.0 + k * k), pitch: 1.0, side: std.f32.clamp((gx * l.rx + gy * l.ry) / -6.0 * std.f32.min(wet / 16.0, 1.0), -0.8, 0.8) }
+    }
+    let cow = nearest_cow(g)
+    if cow.1 < 60.0 {
+        let c = g.cows[cow.0]
+        let at = g.heard(c.x, c.y, 20.0)
+        out[10] = Drone { loud: at.0, pitch: 1.0, side: at.1 }
+    }
+    if g.phase == .Title { for i in 0..8u64 { out[i].loud *= 0.30 } }
+    talk(mut g, dt)
+
+    if !g.ears.effects { for i in 0..DRONES { out[i].loud = 0.0 } }
+    g.ears.drones = out
+    // The tune: a merry one for the title, silence while the lights count down, then the race.
+    g.ears.tune = match g.phase { .Title => TITLE_TUNE, .Countdown => NO_TUNE, .Racing => RACE_TUNE, .Finished => if g.since > 4.4 { TITLE_TUNE } else { NO_TUNE } }
+    // It steps back quickly and returns slowly.
+    g.ears.room = std.f32.max(0.0, g.ears.room - dt)
+    let to: f32 = if g.ears.room > 0.0 { 1.0 } else { 0.0 }
+    g.ears.back += (to - g.ears.back) * (1.0 - fade(if to > 0.0 { 14.0 } else { 2.5 }, dt))
+    g.ears.tune_loud = if g.ears.music { 1.0 - 0.68 * g.ears.back } else { 0.0 }
+    // The last lap is played faster.
+    g.ears.tune_pitch = if live && g.lap(0) == LAPS { 1.06 } else { 1.0 }
+}
+
+fn nearest_cow(g: Game) -> (u64, f32) {
+    let best: (u64, f32) = (0, 9999.0)
+    for k in 0..g.cows.len() {
+        let far = std.f32.hypot(g.cows[k].x - g.cars[0].x, g.cows[k].y - g.cars[0].y)
+        if far < best.1 { best = (k, far) }
+    }
+    best
+}
+
+/// Cows that answer, rivals that lean on their horns, and the warning for driving the wrong way.
+fn talk(mut g: Game, dt: f32) {
+    let me = g.cars[0]
+    if g.phase == .Racing || g.phase == .Title {
+        g.ears.moo -= dt
+        if g.ears.moo <= 0.0 {
+            let cow = nearest_cow(g)
+            g.ears.moo = 0.4
+            if cow.1 < 46.0 {
+                let c = g.cows[cow.0]
+                let which: [u32; 3] = [S_MOO_A, S_MOO_B, S_MOO_C]
+                let pitch = vary(mut g, 0.09)
+                cue_at(mut g, which[g.wild.below(3)], c.x, c.y, 42.0, 1.0, pitch)
+                g.ears.moo = g.wild.between(4.0, 9.0)
+            }
+        }
+    }
+    if g.phase != .Racing { return }
+    g.ears.honk -= dt
+    if g.ears.honk <= 0.0 {
+        g.ears.honk = 0.25
+        for i in 1..g.cars.len() {
+            let c = g.cars[i]
+            let far = std.f32.hypot(c.x - me.x, c.y - me.y)
+            if far < 5.0 || far > 15.0 || c.wrecked > 0.0 || c.speed() < 12.0 { continue }
+            cue_at(mut g, if i == 2 { S_HONK_B } else { S_HONK_A }, c.x, c.y, 14.0, 1.0, if i == 3 { 0.86 } else { 1.0 })
+            g.ears.honk = g.wild.between(7.0, 16.0)
+            break
+        }
+    }
+    if g.wrong_way() && me.speed() > 4.0 && g.ears.wrong <= 0.0 {
+        g.ears.wrong = 1.4
+        cue(mut g, S_WRONG, 0.9, 1.0, 0.0)
+    }
+}
+
+/// The nitro button: a kick when it lights, two pops when it stops, and a dry click when there is nothing left.
+fn hear_nitro(mut g: Game, wish: Wish) {
+    let c = g.cars[0]
+    if c.burning && !g.ears.burned { cue(mut g, S_NITRO_ON, 1.0, 1.0, 0.0) }
+    if !c.burning && g.ears.burned && c.wrecked <= 0.0 { cue(mut g, S_BACKFIRE, 1.0, 0.95, 0.0) }
+    if wish.turbo && !g.ears.pressed && c.turbo <= 0.0 && c.wrecked <= 0.0 { cue(mut g, S_NITRO_DRY, 1.0, 1.0, 0.0) }
+    g.ears.pressed = wish.turbo
+    g.ears.burned = c.burning
+}
+
+/// While the race is frozen the place goes on and everything else falls silent. The music steps back.
+fn hold_breath(mut g: Game) {
+    for i in 0..9u64 { g.ears.drones[i].loud = 0.0 }
+    g.ears.drones[11].loud = 0.0
+    g.ears.tune_loud = if g.ears.music { 0.4 } else { 0.0 }
+    if !g.ears.effects { for i in 9..DRONES { g.ears.drones[i].loud = 0.0 } }
+}
+
+/// The player's choices in one number, for the app to keep: 1 north up, 2 no music, 4 no sound effects.
+pub fn Game.choices(g: Game) -> u32 { (if g.view.fixed { 1u32 } else { 0 }) | (if g.ears.music { 0u32 } else { 2 }) | (if g.ears.effects { 0u32 } else { 4 }) }
+
+pub fn Game.choose(mut g: Game, bits: u32) {
+    g.view.fixed = bits & 1 != 0
+    g.ears.music = bits & 2 == 0
+    g.ears.effects = bits & 4 == 0
+}

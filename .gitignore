@@ -1,0 +1,15 @@
+# Made by the build scripts
+/build/
+/android/build/
+/web/dist/
+/art/out/
+__pycache__/
+ios/Prally.xcodeproj/xcuserdata/
+ios/Prally.xcodeproj/project.xcworkspace/
+# Never share a signing key
+*.p12
+*.jks
+*.keystore
+# Leftovers
+.DS_Store
+/_to_delete/

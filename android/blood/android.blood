@@ -1,0 +1,131 @@
+/// The functions `Blood.java` declares. Java passes two hidden values first (its environment and the
+/// class); the game needs neither. `game` is the number `open` returned.
+/// Java has no cheap way to receive long lists, so Blood copies them into the graphics buffers itself.
+namespace prallydroid
+
+extern service Gl {
+    /// Copy into the buffer that is bound now.
+    fn corners(target: u32, offset: i64, bytes: i64, @ptr from: [prally.Corner]) = "glBufferSubData"
+    fn order(target: u32, offset: i64, bytes: i64, @ptr from: [u32]) = "glBufferSubData"
+    fn things(target: u32, offset: i64, bytes: i64, @ptr from: [prally.Thing]) = "glBufferSubData"
+    fn loose(target: u32, offset: i64, bytes: i64, @ptr from: [prally.Loose]) = "glBufferSubData"
+    fn light(target: u32, offset: i64, bytes: i64, @ptr from: [f32]) = "glBufferSubData"
+    /// Copy into the picture that is bound now.
+    fn picture(target: u32, level: i32, x: i32, y: i32, wide: i32, high: i32, format: u32, kind: u32, @ptr from: [u8]) = "glTexSubImage2D"
+}
+
+const ARRAY_BUFFER: u32 = 0x8892
+const ELEMENT_ARRAY_BUFFER: u32 = 0x8893
+const UNIFORM_BUFFER: u32 = 0x8a11
+const TEXTURE_2D: u32 = 0x0de1
+const RGBA: u32 = 0x1908
+const UNSIGNED_BYTE: u32 = 0x1401
+
+@export("Java_com_clicko_prally_Blood_open")
+pub fn open(_env: u64, _class: u64) -> u64 { std.hot.box_new<prally.Game>(prally.Game.new()) }
+
+@export("Java_com_clicko_prally_Blood_close")
+pub fn close(_env: u64, _class: u64, game: u64) { let _ = std.hot.try_box_drop<prally.Game>(game) }
+
+/// Fills the bound vertex buffer, index buffer and picture (1040 by 832) with the ground.
+/// The buffers must have room for `most_corners` and `most_order`. Returns how long the order is, or 0 if it does not fit.
+@export("Java_com_clicko_prally_Blood_ground")
+pub fn ground(_env: u64, _class: u64, game: u64, most_corners: u32, most_order: u32) -> u32 needs { Gl } {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let l = g.lay_ground()
+    let fits = l.corners.len() <= most_corners.to_u64() && l.order.len() <= most_order.to_u64()
+    if fits {
+        Gl.corners(ARRAY_BUFFER, 0, (l.corners.len() * 24).to_i64(), l.corners.view_of())
+        Gl.order(ELEMENT_ARRAY_BUFFER, 0, (l.order.len() * 4).to_i64(), l.order.view_of())
+        let m = g.track.paint_map()
+        Gl.picture(TEXTURE_2D, 0, 0, 0, prally.MAP_W.to_i32(), prally.MAP_H.to_i32(), RGBA, UNSIGNED_BYTE, m.view_of())
+    }
+    std.hot.box_put<prally.Game>(game, move g)
+    if fits { l.order.len().to_u32() } else { 0 }
+}
+
+@export("Java_com_clicko_prally_Blood_resize")
+pub fn resize(_env: u64, _class: u64, game: u64, width: f32, height: f32, top: f32, bottom: f32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.resize(width, height, top, bottom)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+@export("Java_com_clicko_prally_Blood_touch")
+pub fn touch(_env: u64, _class: u64, game: u64, finger: u32, phase: u32, x: f32, y: f32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.touch(finger, phase, x, y)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+@export("Java_com_clicko_prally_Blood_letGo")
+pub fn let_go(_env: u64, _class: u64, game: u64) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.let_go()
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// Moves the game on and sets the stage. Returns how many drawing orders there are.
+@export("Java_com_clicko_prally_Blood_frame")
+pub fn frame(_env: u64, _class: u64, game: u64, seconds: f32) -> u32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    g.step(seconds)
+    g.draw()
+    let n = g.stage.batches.len().to_u32()
+    std.hot.box_put<prally.Game>(game, move g)
+    n
+}
+
+/// Copies one of this frame's lists into the buffer bound for it: 0 the light (a uniform buffer), 1 the models
+/// placed, 2 the loose corners (both vertex buffers). `most` is how many the buffer holds.
+@export("Java_com_clicko_prally_Blood_send")
+pub fn send(_env: u64, _class: u64, game: u64, what: u32, most: u32) needs { Gl } {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    if what == 0 {
+        Gl.light(UNIFORM_BUFFER, 0, 256, g.stage.light)
+    } else if what == 1 {
+        let n = std.num.min(g.stage.things.len(), most.to_u64())
+        if n > 0 { Gl.things(ARRAY_BUFFER, 0, (n * 64).to_i64(), g.stage.things.view_of()[0u64..n]) }
+    } else {
+        let n = std.num.min(g.stage.loose.len(), most.to_u64())
+        if n > 0 { Gl.loose(ARRAY_BUFFER, 0, (n * 24).to_i64(), g.stage.loose.view_of()[0u64..n]) }
+    }
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// One drawing order in a single number: see `Batch.packed`.
+@export("Java_com_clicko_prally_Blood_batch")
+pub fn batch(_env: u64, _class: u64, game: u64, i: u32) -> u64 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let out: u64 = 0
+    if i.to_u64() < g.stage.batches.len() { out = g.stage.batches[i.to_u64()].packed() }
+    std.hot.box_put<prally.Game>(game, move g)
+    out
+}
+
+/// The player's choices in one number, to keep between visits: 1 north up, 2 no music, 4 no sound effects.
+@export("Java_com_clicko_prally_Blood_choices")
+pub fn choices(_env: u64, _class: u64, game: u64) -> u32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let bits = g.choices()
+    std.hot.box_put<prally.Game>(game, move g)
+    bits
+}
+
+@export("Java_com_clicko_prally_Blood_choose")
+pub fn choose(_env: u64, _class: u64, game: u64, bits: u32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.choose(bits)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+@export("Java_com_clicko_prally_Blood_buzz")
+pub fn buzz(_env: u64, _class: u64, game: u64) -> f32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0.0 }
+    let strength = g.buzz
+    g.buzz = 0.0
+    std.hot.box_put<prally.Game>(game, move g)
+    strength
+}
+
+pub fn main() -> u8 { 0 }

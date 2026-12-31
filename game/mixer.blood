@@ -1,0 +1,276 @@
+/// The mixer of the phone apps: adds up everything that sounds into the numbers a loudspeaker wants. The browser has its own.
+namespace prally
+
+const STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060
+    1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132
+    7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+]
+const TURNS: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+
+/// Unpacks up to `samples` numbers from the blocks that begin at `first`. Every block starts afresh with a whole sample,
+/// then each four bits say how far the next one is from the last.
+pub fn unpack(bank: [u8], first: u32, samples: u32) -> Vec<i16> {
+    let out: Vec<i16> = Vec.with_capacity<i16>(samples.to_u64())
+    let at = first.to_u64() * BLOCK_BYTES
+    while out.len() < samples.to_u64() && at + BLOCK_BYTES <= bank.len() {
+        let low = bank[at].to_i32()
+        let high = bank[at + 1].to_i32()
+        let value: i32 = low + high * 256
+        if value > 32767 { value -= 65536 }
+        let index: i32 = std.num.min(bank[at + 2].to_i32(), 88)
+        out.push(value.to_i16())
+        for k in 4..BLOCK_BYTES {
+            let pair = bank[at + k].to_i32()
+            for half in 0..2u64 {
+                if out.len() >= samples.to_u64() { break }
+                let n: i32 = if half == 0 { pair % 16 } else { pair / 16 }
+                let far = STEPS[index.to_u64()] * (n % 8 * 2 + 1) / 8
+                value = std.num.clamp(if n >= 8 { value - far } else { value + far }, -32768, 32767)
+                index = std.num.clamp(index + TURNS[(n % 8).to_u64()], 0, 88)
+                out.push(value.to_i16())
+            }
+        }
+        at += BLOCK_BYTES
+    }
+    out
+}
+
+/// Places in a recording are counted in units of 1/4294967296 of a sample.
+const ONE: f64 = 4294967296.0
+
+fn units(samples: f64) -> u64 { (samples * ONE).to_u64() }
+
+/// One sound being played.
+@derive(Copy)
+struct Voice { sound: u64, at: u64, step: u64, left: f32, right: f32 }
+
+/// A loop being played, easing towards what the game last asked for.
+@derive(Copy)
+struct Turner { at: u64 = 0, step: f64 = 1.0, left: f32 = 0.0, right: f32 = 0.0, want_step: f64 = 1.0, want_left: f32 = 0.0, want_right: f32 = 0.0 }
+
+pub struct Mixer {
+    /// Recordings, each with a few samples too many at both ends: see `framed`.
+    sounds: Vec<Vec<i16>>
+    tunes: Vec<Vec<i16>>
+    /// How much each of eight samples counts, for every place between two of them: see `between`.
+    between: Vec<i16>
+    voices: Vec<Voice>
+    turners: [Turner; 13]
+    /// The tune that plays, the one asked for, and where in it we are.
+    tune: u32
+    want_tune: u32
+    tune_at: u64
+    tune_step: f64
+    tune_loud: f32
+    want_loud: f32
+    /// Recording samples for each number the loudspeaker takes.
+    ratio: f64
+    /// The limiter: how far everything is turned down right now.
+    held: f32
+}
+
+/// Adds three samples in front and five behind, so that looking at the eight around a place never has to ask where the end is.
+/// A loop goes on with its other end there, anything else with silence.
+fn framed(s: Vec<i16>, round: bool) -> Vec<i16> {
+    let n = s.len()
+    let out: Vec<i16> = Vec.with_capacity<i16>(n + 8)
+    if n < 8 { return out }
+    for k in 0..3u64 { out.push(if round { s[n - 3 + k] } else { 0 }) }
+    for v in s { out.push(v) }
+    for k in 0..5u64 { out.push(if round { s[k] } else { 0 }) }
+    out
+}
+
+const PLACES: u64 = 512
+
+/// The smoothest line through samples, as weights for the four before a place and the four after. Each eight add up to 16384.
+fn between() -> Vec<i16> {
+    let out: Vec<i16> = Vec.with_capacity<i16>(PLACES * 8)
+    for i in 0..PLACES {
+        let w: [f32; 8] = [0.0; 8]
+        let sum: f32 = 0.0
+        for k in 0..8u64 {
+            let x = k.to_f32() - 3.0 - i.to_f32() / PLACES.to_f32()
+            let turn = x * std.f32.PI * 0.94
+            let near = std.f32.cos(x * std.f32.PI / 8.0)
+            w[k] = if std.f32.abs(x) >= 4.0 { 0.0 } else { (if std.f32.abs(turn) < 0.0001 { 1.0 } else { std.f32.sin(turn) / turn }) * near * near }
+            sum += w[k]
+        }
+        let left: i32 = 16384
+        let whole: [i32; 8] = [0; 8]
+        for k in 0..8u64 {
+            whole[k] = std.f32.round(w[k] / sum * 16384.0).to_i32()
+            left -= whole[k]
+        }
+        // Rounding must not make some places louder than others.
+        whole[if i < PLACES / 2 { 3 } else { 4 }] += left
+        for v in whole { out.push(v.to_i16()) }
+    }
+    out
+}
+
+/// `rate` is how many numbers a second the loudspeaker takes.
+pub fn Mixer.new(sounds: [u8], music: [u8], rate: f32) -> Mixer {
+    let m = Mixer { sounds: [], tunes: [], between: between(), voices: Vec.with_capacity<Voice>(32), turners: [Turner {}; 13], tune: 0, want_tune: 0, tune_at: 0, tune_step: 1.0, tune_loud: 0.0, want_loud: 0.0, ratio: 1.0, held: 1.0 }
+    m.retune(rate)
+    for s in SOUNDS { m.sounds.push(framed(unpack(sounds, s.0, s.1), s.2)) }
+    for t in TUNES { m.tunes.push(framed(unpack(music, t.0, t.1), true)) }
+    // Start loops in different places, or three rivals would sound like one.
+    for k in 0..DRONES { m.turners[k].at = units((k * 2711).to_f64()) }
+    m
+}
+
+/// Headphones and loudspeakers may want different rates, and people plug them in halfway through a race.
+pub fn Mixer.retune(mut m: Mixer, rate: f32) { m.ratio = (SAMPLE_RATE / std.f32.max(rate, 8000.0)).to_f64() }
+
+/// Left and right for a sound on one side: the same power wherever it is.
+fn spread_out(loud: f32, side: f32) -> (f32, f32) {
+    let a = (std.f32.clamp(side, -1.0, 1.0) + 1.0) * std.f32.PI * 0.25
+    (loud * std.f32.cos(a) * 1.4142, loud * std.f32.sin(a) * 1.4142)
+}
+
+/// Takes over what the game wants to be heard, and leaves its list of cues empty.
+pub fn Mixer.hear(mut m: Mixer, mut e: Ears) {
+    for c in e.cues {
+        // With too much going on, the oldest sound gives way.
+        if m.voices.len() >= 24 {
+            for k in 1..m.voices.len() { m.voices[k - 1] = m.voices[k] }
+            m.voices.truncate(m.voices.len() - 1)
+        }
+        let p = spread_out(c.loud, c.side)
+        m.voices.push(Voice { sound: c.sound.to_u64(), at: 0, step: units(c.pitch.to_f64() * m.ratio), left: p.0, right: p.1 })
+    }
+    e.cues.clear()
+    for k in 0..DRONES {
+        let d = e.drones[k]
+        let p = spread_out(d.loud, d.side)
+        m.turners[k].want_left = p.0
+        m.turners[k].want_right = p.1
+        m.turners[k].want_step = std.f32.clamp(d.pitch, 0.1, 4.0).to_f64()
+    }
+    m.want_tune = e.tune
+    m.want_loud = e.tune_loud
+    m.tune_step = e.tune_pitch.to_f64()
+}
+
+/// Adds a recording to `out`, louder or quieter by `more` from frame to frame. Returns where it stopped, which is the end or
+/// beyond when something that does not go round is over.
+@overflow(wrap)
+fn add(s: [i16], between: [i16], round: bool, start: u64, step: u64, left: f32, right: f32, more: (f32, f32), mut out: [f32]) -> u64 {
+    let at = start
+    if s.len() < 16 || step == 0 { return std.u64.MAX }
+    let end = (s.len() - 8) << 32
+    let frames = out.len() / 2
+    // Samples run to 32768 and weights add up to 16384, but loudness to 1.
+    let whole: f32 = 1.0 / 536870912.0
+    let l = left * whole
+    let r = right * whole
+    let more_l = more.0 * whole
+    let more_r = more.1 * whole
+    let done: u64 = 0
+    while done < frames {
+        if at >= end {
+            if !round { return at }
+            at %= end
+        }
+        let until = std.num.min(frames, done + (end - at - 1) / step + 1)
+        for i in done..until {
+            // The nearest of 512 places.
+            let place = at + 0x400000
+            let w = std.simd.i16x8.load_slice(between, ((place >> 23) & 511) * 8)
+            let q = std.simd.i16x8.load_slice(s, place >> 32)
+            let v = std.simd.i32x4.reduce_add(std.simd.i16x8.madd(q, w)).to_f32()
+            out[i * 2] += v * l
+            out[i * 2 + 1] += v * r
+            l += more_l
+            r += more_r
+            at += step
+        }
+        done = until
+    }
+    if round && at >= end { at %= end }
+    at
+}
+
+/// Fills `out` with left and right in turn.
+pub fn Mixer.mix(mut m: Mixer, mut out: [f32]) {
+    // In short parts, so that everything that glides does so smoothly.
+    let done: u64 = 0
+    while done + 2 <= out.len() {
+        let n = std.num.min(out.len() / 2 * 2 - done, 256)
+        m.part(mut out[done..done + n])
+        done += n
+    }
+}
+
+fn Mixer.part(mut m: Mixer, mut out: [f32]) {
+    let frames = out.len() / 2
+    for k in 0..out.len() { out[k] = 0.0 }
+    let each = 1.0 / frames.to_f32()
+    let long = frames.to_f32() * m.ratio.to_f32() / SAMPLE_RATE
+    // Loops take about thirty milliseconds to follow the game.
+    let ease = 1.0 - std.f32.exp(0.0 - long / 0.03)
+    for k in 0..DRONES {
+        let t = m.turners[k]
+        let left = t.left + (t.want_left - t.left) * ease
+        let right = t.right + (t.want_right - t.right) * ease
+        t.step += (t.want_step - t.step) * ease.to_f64()
+        if t.left + t.right + left + right > 0.0004 {
+            t.at = add(m.sounds[DRONE_SOUNDS[k].to_u64()], m.between, true, t.at, units(t.step * m.ratio), t.left, t.right, ((left - t.left) * each, (right - t.right) * each), mut out)
+        }
+        t.left = left
+        t.right = right
+        m.turners[k] = t
+    }
+    let k: u64 = 0
+    while k < m.voices.len() {
+        let v = m.voices[k]
+        let n = m.sounds[v.sound].len()
+        v.at = add(m.sounds[v.sound], m.between, false, v.at, v.step, v.left, v.right, (0.0, 0.0), mut out)
+        if n < 16 || v.at >= (n - 8) << 32 {
+            let last = m.voices.len() - 1
+            m.voices[k] = m.voices[last]
+            m.voices.truncate(last)
+        } else {
+            m.voices[k] = v
+            k += 1
+        }
+    }
+    m.play_tune(mut out, long)
+    // Turn everything down for a moment when it would get too loud, and let it come back slowly.
+    let back = 1.0 - std.f32.exp(0.0 - m.ratio.to_f32() / (SAMPLE_RATE * 0.25))
+    let held = m.held
+    for i in 0..frames {
+        let top = std.f32.max(std.f32.abs(out[i * 2]), std.f32.abs(out[i * 2 + 1]))
+        held += (1.0 - held) * back
+        if top * held > 0.97 { held = 0.97 / top }
+        out[i * 2] *= held
+        out[i * 2 + 1] *= held
+    }
+    m.held = held
+}
+
+/// The tune for a part that lasts `long` seconds.
+fn Mixer.play_tune(mut m: Mixer, mut out: [f32], long: f32) {
+    // One tune fades out before the next begins.
+    let change = m.want_tune != m.tune
+    let want: f32 = if change { 0.0 } else { m.want_loud }
+    let to = m.tune_loud + (want - m.tune_loud) * (1.0 - std.f32.exp(0.0 - long / (if change { 0.12 } else { 0.05 })))
+    if m.tune != NO_TUNE && m.tune_loud + to > 0.0005 {
+        let first = ((m.tune - 1) * 2).to_u64()
+        let more = (to - m.tune_loud) / (out.len() / 2).to_f32()
+        let step = units(m.tune_step * m.ratio)
+        let from = m.tune_at
+        // The left side, then the right, from the same place.
+        let _ = add(m.tunes[first], m.between, true, from, step, m.tune_loud, 0.0, (more, 0.0), mut out)
+        m.tune_at = add(m.tunes[first + 1], m.between, true, from, step, 0.0, m.tune_loud, (0.0, more), mut out)
+    }
+    m.tune_loud = to
+    if change && (m.tune == NO_TUNE || m.tune_loud < 0.01) {
+        m.tune = m.want_tune
+        m.tune_at = 0
+        m.tune_loud = 0.0
+    }
+}

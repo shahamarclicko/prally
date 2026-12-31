@@ -1,0 +1,216 @@
+/// What one frame looks like, in the simplest form a graphics chip can use: a few numbers about the light and
+/// the camera, a list of models to place, loose triangles, and the order to draw them in. The apps only read these lists.
+namespace prally
+
+/// A corner of a loose triangle. In the world, x, y and z are metres. On the glass, x and y are points and z picks the look.
+@repr(C) @derive(Copy)
+pub struct Loose { x: f32, y: f32, z: f32, u: f32, v: f32, c: u32 }
+
+/// Where one copy of a model stands: three rows of a matrix, a tint and three numbers the model's look understands.
+@repr(C) @derive(Copy)
+pub struct Thing {
+    ax: f32, bx: f32, cx: f32, px: f32
+    ay: f32, by: f32, cy: f32, py: f32
+    az: f32, bz: f32, cz: f32, pz: f32
+    tint: u32 = 0xffffffff
+    p: f32 = 0.0
+    q: f32 = 0.0
+    s: f32 = 0.0
+}
+
+/// One drawing order. `pass` 0 fills the shadow picture, 1 the screen. `many` is 0 for loose triangles.
+@repr(C) @derive(Copy)
+pub struct Batch { pass: u32, look: u32, first: u32, count: u32, from: u32, many: u32, spare0: u32 = 0, spare1: u32 = 0 }
+
+/// The order in a single number, for apps that can only receive one at a time.
+/// From the top: pass 1 bit, look 4, first 20, count 17, from 11, many 11.
+pub fn Batch.packed(b: Batch) -> u64 {
+    (b.pass.to_u64() << 63) | (b.look.to_u64() << 59) | (b.first.to_u64() << 39) | (b.count.to_u64() << 22) | (b.from.to_u64() << 11) | b.many.to_u64()
+}
+
+/// A corner of the ground, in the same 24 bytes as the models: place, normal, two texture numbers, four marks.
+@repr(C) @derive(Copy)
+pub struct Corner { x: f32, y: f32, z: f32, n: u32, uv: u32, c: u32 }
+
+/// The ways to paint. The order matches shaders/looks.txt.
+pub const LOOK_DEPTH: u32 = 0
+pub const LOOK_DEPTH_LEAF: u32 = 1
+pub const LOOK_GROUND: u32 = 2
+pub const LOOK_PROPS: u32 = 3
+pub const LOOK_ROCK: u32 = 4
+pub const LOOK_CAR: u32 = 5
+pub const LOOK_LEAF: u32 = 6
+pub const LOOK_WATER: u32 = 7
+pub const LOOK_SPRITE: u32 = 8
+pub const LOOK_GLASS: u32 = 9
+
+pub struct Stage {
+    /// Camera and light: see `Frame` in shaders/common.glsl for what each group of four means.
+    light: [f32; 64]
+    batches: Vec<Batch>
+    things: Vec<Thing>
+    loose: Vec<Loose>
+    /// Models placed this frame: one list for each mesh, then once more for those too far away to throw a shadow.
+    lists: Vec<Vec<Thing>>
+    /// Pieces of ground and of water on screen: first index and count.
+    ground: Vec<(u32, u32)>
+    water: Vec<(u32, u32)>
+    /// Where the world's loose triangles end and the glass begins.
+    world_end: u64
+}
+
+pub fn Stage.new() -> Stage {
+    let lists: Vec<Vec<Thing>> = []
+    for _ in 0..MESH_COUNT * 2 { lists.push(Vec.with_capacity<Thing>(32)) }
+    Stage {
+        light: [0.0; 64]
+        batches: Vec.with_capacity<Batch>(160)
+        things: Vec.with_capacity<Thing>(1200)
+        loose: Vec.with_capacity<Loose>(40000)
+        lists: move lists
+        ground: []
+        water: []
+        world_end: 0
+    }
+}
+
+pub fn Stage.clear(mut s: Stage) {
+    s.batches.clear()
+    s.things.clear()
+    s.loose.clear()
+    s.ground.clear()
+    s.water.clear()
+    s.world_end = 0
+    for l in mut s.lists { l.clear() }
+}
+
+/// A model standing upright: turned clockwise from north, then tipped forwards and to the right.
+pub fn standing(x: f32, y: f32, z: f32, turn: f32, size: f32) -> Thing {
+    let s = std.f32.sin(turn) * size
+    let c = std.f32.cos(turn) * size
+    Thing { ax: c, bx: s, cx: 0.0, px: x, ay: 0.0 - s, by: c, cy: 0.0, py: y, az: 0.0, bz: 0.0, cz: size, pz: z }
+}
+
+/// Like `standing`, but leaning: `pitch` lifts the nose, `roll` drops the right side.
+pub fn leaning(x: f32, y: f32, z: f32, turn: f32, pitch: f32, roll: f32) -> Thing {
+    let s = std.f32.sin(turn)
+    let c = std.f32.cos(turn)
+    let sp = std.f32.sin(pitch)
+    let cp = std.f32.cos(pitch)
+    let sr = std.f32.sin(roll)
+    let cr = std.f32.cos(roll)
+    // Right, forward and up of the leaning model, in world terms.
+    let rx = c * cr + s * sp * sr
+    let ry = 0.0 - s * cr + c * sp * sr
+    let rz = 0.0 - cp * sr
+    let fx = s * cp
+    let fy = c * cp
+    let fz = sp
+    let ux = c * sr - s * sp * cr
+    let uy = 0.0 - s * sr - c * sp * cr
+    let uz = cp * cr
+    Thing { ax: rx, bx: fx, cx: ux, px: x, ay: ry, by: fy, cy: uy, py: y, az: rz, bz: fz, cz: uz, pz: z }
+}
+
+/// The same model, larger or smaller about its own middle.
+pub fn Thing.sized(t: Thing, k: f32) -> Thing {
+    let out = t
+    out.ax *= k
+    out.bx *= k
+    out.cx *= k
+    out.ay *= k
+    out.by *= k
+    out.cy *= k
+    out.az *= k
+    out.bz *= k
+    out.cz *= k
+    out
+}
+
+/// Places a part on a leaning model: `x`, `y`, `z` are in the model's own metres, `turn` and `spin` turn it there.
+pub fn Thing.part(t: Thing, x: f32, y: f32, z: f32, turn: f32, spin: f32) -> Thing {
+    let st = std.f32.sin(turn)
+    let ct = std.f32.cos(turn)
+    let ss = std.f32.sin(spin)
+    let cs = std.f32.cos(spin)
+    // The part's own axes: turned about up, then rolled about its axle (its x axis).
+    let r: [f32; 3] = [ct, 0.0 - st, 0.0]
+    let f: [f32; 3] = [st * cs, ct * cs, 0.0 - ss]
+    let u: [f32; 3] = [st * ss, ct * ss, cs]
+    Thing {
+        ax: t.ax * r[0] + t.bx * r[1] + t.cx * r[2]
+        bx: t.ax * f[0] + t.bx * f[1] + t.cx * f[2]
+        cx: t.ax * u[0] + t.bx * u[1] + t.cx * u[2]
+        px: t.ax * x + t.bx * y + t.cx * z + t.px
+        ay: t.ay * r[0] + t.by * r[1] + t.cy * r[2]
+        by: t.ay * f[0] + t.by * f[1] + t.cy * f[2]
+        cy: t.ay * u[0] + t.by * u[1] + t.cy * u[2]
+        py: t.ay * x + t.by * y + t.cy * z + t.py
+        az: t.az * r[0] + t.bz * r[1] + t.cz * r[2]
+        bz: t.az * f[0] + t.bz * f[1] + t.cz * f[2]
+        cz: t.az * u[0] + t.bz * u[1] + t.cz * u[2]
+        pz: t.az * x + t.bz * y + t.cz * z + t.pz
+        tint: t.tint
+        p: t.p
+        q: t.q
+        s: t.s
+    }
+}
+
+/// The light has to be set before anything is placed.
+pub fn Stage.put(mut s: Stage, mesh: u64, t: Thing) {
+    // Where the sun sees it: from -1 to 1 is inside the picture of shadows. No model reaches further than 0.45 of that.
+    let a = s.light[16] * t.px + s.light[20] * t.py + s.light[24] * t.pz + s.light[28]
+    let b = s.light[17] * t.px + s.light[21] * t.py + s.light[25] * t.pz + s.light[29]
+    let near = std.f32.abs(a) < 1.45 && std.f32.abs(b) < 1.45
+    s.lists[if near { mesh } else { mesh + MESH_COUNT }].push(t)
+}
+
+/// Turns this frame's lists into drawing orders: shadows, solid things front to back by kind, then see-through ones.
+pub fn Stage.finish(mut s: Stage) {
+    let starts: Vec<u32> = []
+    for m in 0..MESH_COUNT {
+        starts.push(s.things.len().to_u32())
+        for t in s.lists[m] { s.things.push(t) }
+        for t in s.lists[m + MESH_COUNT] { s.things.push(t) }
+    }
+    for m in 0..MESH_COUNT {
+        let many = s.lists[m].len().to_u32()
+        let mesh = MESHES[m]
+        if many == 0 || !mesh.3 { continue }
+        let look = if mesh.2 == LOOK_LEAF { LOOK_DEPTH_LEAF } else { LOOK_DEPTH }
+        s.batches.push(Batch { pass: 0, look, first: mesh.0, count: mesh.1, from: starts[m], many })
+    }
+    // Nearest things first where it is cheap to know: cars and props hide a lot of expensive ground.
+    let order: [u32; 4] = [LOOK_CAR, LOOK_PROPS, LOOK_ROCK, LOOK_LEAF]
+    for look in order {
+        for m in 0..MESH_COUNT {
+            let many = (s.lists[m].len() + s.lists[m + MESH_COUNT].len()).to_u32()
+            let mesh = MESHES[m]
+            if many > 0 && mesh.2 == look { s.batches.push(Batch { pass: 1, look, first: mesh.0, count: mesh.1, from: starts[m], many }) }
+        }
+    }
+    for g in s.ground { s.batches.push(Batch { pass: 1, look: LOOK_GROUND, first: g.0, count: g.1, from: 0, many: 1 }) }
+    for w in s.water { s.batches.push(Batch { pass: 1, look: LOOK_WATER, first: w.0, count: w.1, from: 0, many: 1 }) }
+    if s.world_end > 0 { s.batches.push(Batch { pass: 1, look: LOOK_SPRITE, first: 0, count: s.world_end.to_u32(), from: 0, many: 0 }) }
+    let left = s.loose.len() - s.world_end
+    if left > 0 { s.batches.push(Batch { pass: 1, look: LOOK_GLASS, first: s.world_end.to_u32(), count: left.to_u32(), from: 0, many: 0 }) }
+}
+
+/// 0xRRGGBB and an opacity from 0 to 1.
+pub fn ink(rgb: u32, alpha: f32) -> u32 {
+    let r = (rgb >> 16) & 255
+    let g = (rgb >> 8) & 255
+    let b = rgb & 255
+    let a = (std.f32.clamp(alpha, 0.0, 1.0) * 255.0).to_u32()
+    r | (g << 8) | (b << 16) | (a << 24)
+}
+
+/// Blends two 0xRRGGBB colours.
+pub fn blend(p: u32, q: u32, t: f32) -> u32 {
+    let k = (std.f32.clamp(t, 0.0, 1.0) * 256.0).to_u32()
+    let r = (((p >> 16) & 255) * (256 - k) + ((q >> 16) & 255) * k) >> 8
+    let g = (((p >> 8) & 255) * (256 - k) + ((q >> 8) & 255) * k) >> 8
+    let b = ((p & 255) * (256 - k) + (q & 255) * k) >> 8
+    (r << 16) | (g << 8) | b
+}

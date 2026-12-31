@@ -1,0 +1,118 @@
+/// One car and how it drives. Arcade handling: the car turns first and its speed catches up, so it slides.
+namespace prally
+
+const CAR_TOP: f32 = 43.0
+/// The two circles that stand for a car's body sit this far in front of and behind its middle.
+pub const BODY_REACH: f32 = 1.35
+pub const BODY_ROUND: f32 = 1.3
+
+/// What a driver asks for, whether that is a thumb or a rival.
+@derive(Copy)
+pub struct Wish { steer: f32 = 0.0, gas: bool = true, brake: bool = false, turbo: bool = false, rocket: bool = false, mine: bool = false }
+
+@derive(Copy)
+pub struct Car {
+    x: f32
+    y: f32
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    /// Clockwise from north.
+    angle: f32
+    spin: f32 = 0.0
+    steer: f32 = 0.0
+    slip: f32 = 0.0
+    burning: bool = false
+    braking: bool = false
+    on_road: bool = true
+    /// How deep it is in mud, and in the river, each from 0 to 1.
+    mud: f32 = 0.0
+    wet: f32 = 0.0
+    armor: f32 = 1.0
+    turbo: f32 = 1.0
+    rockets: u32 = 3
+    mines: u32 = 2
+    reload: f32 = 0.0
+    /// Seconds left with no control after a hit.
+    dizzy: f32 = 0.0
+    /// Seconds left before a wrecked car comes back.
+    wrecked: f32 = 0.0
+    /// Seconds left during which nothing can hurt it.
+    shielded: f32 = 0.0
+    stuck: f32 = 0.0
+    node: u64 = 0
+    /// Nodes covered since the start line; below zero on the grid.
+    gone: i64 = 0
+    finish: f32 = 0.0
+    skill: f32 = 1.0
+    lane: f32 = 0.0
+    lane_now: f32 = 0.0
+    paint: u32 = 0
+    /// Where the back wheels last touched, so tyre marks join up. Left x, y, then right x, y.
+    marks: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    marking: bool = false
+}
+
+pub fn Car.fx(c: Car) -> f32 { std.f32.sin(c.angle) }
+pub fn Car.fy(c: Car) -> f32 { std.f32.cos(c.angle) }
+pub fn Car.speed(c: Car) -> f32 { std.f32.hypot(c.vx, c.vy) }
+/// Speed along the car's nose; negative in reverse.
+pub fn Car.ahead(c: Car) -> f32 { c.vx * c.fx() + c.vy * c.fy() }
+
+fn fade(rate: f32, dt: f32) -> f32 { std.f32.exp(0.0 - rate * dt) }
+
+/// The angle between -PI and PI that means the same direction.
+pub fn tidy(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+/// Moves the car by one step.
+pub fn Car.drive(mut c: Car, wish: Wish, dt: f32) {
+    c.reload = std.f32.max(0.0, c.reload - dt)
+    c.shielded = std.f32.max(0.0, c.shielded - dt)
+    let helpless = c.dizzy > 0.0
+    c.dizzy = std.f32.max(0.0, c.dizzy - dt)
+
+    let fx = c.fx()
+    let fy = c.fy()
+    let along = c.vx * fx + c.vy * fy
+    let across = c.vx * fy - c.vy * fx
+
+    // The tank only ever goes down here. Crates fill it. If it refilled by itself, holding the button would never run dry.
+    c.burning = wish.turbo && !helpless && c.turbo > 0.0
+    if c.burning { c.turbo = std.f32.max(0.0, c.turbo - dt * 0.42) }
+    c.braking = wish.brake && !helpless
+
+    // Mud drags and slides. Water only drags.
+    let top = CAR_TOP * (if c.burning { 1.26 } else { 1.0 }) * (if c.on_road { 1.0 } else { 0.56 }) * (1.0 - 0.30 * c.mud) * (1.0 - 0.26 * c.wet)
+    let pull = (if c.burning { 27.0f32 } else { 15.0 }) * (1.0 - 0.20 * c.mud)
+    let next = along
+    if along > top {
+        next -= (along - top) * ((if c.on_road { 1.4f32 } else { 2.6 }) + 0.8 * c.mud + 1.8 * c.wet) * dt
+    } else if wish.gas && !wish.brake && !helpless {
+        let r = std.f32.max(along, 0.0) / top
+        next += pull * (1.0 - r * r) * dt
+    } else {
+        next -= along * 0.5 * dt
+    }
+    if wish.brake && !helpless { next = std.f32.max(next - (if along > 0.5 { 30.0 } else { 9.0 }) * dt, -8.0) }
+
+    // Steering settles quickly but not instantly, which makes on/off buttons feel smooth.
+    let want = if helpless { 0.0 } else { std.f32.clamp(wish.steer, -1.0, 1.0) }
+    let quick: f32 = if want == 0.0 { 12.0 } else { 8.0 }
+    c.steer += (want - c.steer) * (1.0 - fade(quick, dt))
+    let fast = std.f32.clamp((along - 13.0) / 30.0, 0.0, 1.0)
+    let tight = std.f32.lerp(2.5, 1.55, fast)
+    let roll = std.f32.clamp(along / 7.0, -1.0, 1.0)
+    if helpless { c.spin *= fade(1.3, dt) } else { c.spin += (c.steer * tight * roll - c.spin) * (1.0 - fade(11.0, dt)) }
+    c.angle = tidy(c.angle + c.spin * dt)
+
+    // Sideways speed bleeds off. Most of it is given back as forward speed, so a slide is quick, not a penalty.
+    let hold = (if helpless { 1.1f32 } else if !c.on_road { 3.0 } else if c.braking { 3.6 } else { 5.6 }) * (1.0 - 0.45 * c.mud) * (1.0 - 0.20 * c.wet)
+    let left = across * fade(hold, dt)
+    if !helpless && next > 4.0 { next = std.f32.sqrt(next * next + 0.72 * (across * across - left * left)) }
+    c.slip = std.f32.abs(left)
+
+    // The nose has turned; the car keeps moving the way it was, minus what the tyres took away.
+    c.vx = fx * next + fy * left
+    c.vy = fy * next - fx * left
+    c.x += c.vx * dt
+    c.y += c.vy * dt
+}

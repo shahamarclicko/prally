@@ -1,0 +1,153 @@
+namespace prally
+
+fn count(g: Game, sound: u32) -> u64 {
+    let n: u64 = 0
+    for c in g.ears.cues { if c.sound == sound { n += 1 } }
+    n
+}
+
+test "three beeps, then the horn, then the race tune" {
+    let g = Game.new()
+    g.step(0.0166667)
+    assert g.ears.tune == TITLE_TUNE && g.ears.tune_loud == 1.0
+    g.begin()
+    g.ears.cues.clear()
+    for _ in 0..175u64 { g.step(0.0166667) }
+    assert g.phase == .Countdown && count(g, S_BEEP) == 3 && count(g, S_GO) == 0 && g.ears.tune == NO_TUNE
+    // The engines are played with while everyone waits.
+    let most: f32 = 0.0
+    for _ in 0..12u64 { g.step(0.0166667) }
+    assert g.phase == .Racing && count(g, S_GO) == 1 && g.ears.tune == RACE_TUNE
+    for d in g.ears.drones { most = std.f32.max(most, d.loud) }
+    assert most > 0.5
+}
+
+test "the music steps back for an animal and then returns" {
+    let g = Game.new()
+    g.begin()
+    for _ in 0..200u64 { g.step(0.0166667) }
+    g.ears.room = 0.0
+    g.ears.back = 0.0
+    cue(mut g, S_EAGLE, 0.8, 1.0, 0.0)
+    assert g.ears.room > 1.0
+    let least: f32 = 1.0
+    // Listening alone: nothing else can happen in these seconds.
+    for _ in 0..90u64 {
+        listen(mut g, 0.0166667)
+        g.ears.moo = 9.0
+        least = std.f32.min(least, g.ears.tune_loud)
+    }
+    assert least < 0.4 && least > 0.2
+    for _ in 0..180u64 {
+        listen(mut g, 0.0166667)
+        g.ears.moo = 9.0
+    }
+    assert g.ears.tune_loud > 0.95
+}
+
+test "an empty nitro tank clicks once for each press, a full one kicks and pops" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    g.cars[0].turbo = 0.0
+    g.ears.cues.clear()
+    for press in 0..3u64 {
+        g.key(5, true)
+        for _ in 0..20u64 { g.step(0.0166667) }
+        assert g.ears.drones[7].loud == 0.0 && !g.cars[0].burning
+        g.key(5, false)
+        for _ in 0..4u64 { g.step(0.0166667) }
+        assert count(g, S_NITRO_DRY) == press + 1
+    }
+    assert count(g, S_NITRO_ON) == 0
+    g.cars[0].turbo = 0.3
+    g.ears.cues.clear()
+    g.key(5, true)
+    for _ in 0..12u64 { g.step(0.0166667) }
+    assert count(g, S_NITRO_ON) == 1 && g.ears.drones[7].loud == 1.0
+    for _ in 0..60u64 { g.step(0.0166667) }
+    assert g.cars[0].turbo == 0.0 && g.ears.drones[7].loud == 0.0 && count(g, S_BACKFIRE) >= 1
+}
+
+test "music and sound can be turned off, and the choice is kept" {
+    let g = Game.new()
+    let m = g.switch_at(-1.0)
+    let s = g.switch_at(1.0)
+    g.touch(1, 0, m.0, m.1)
+    g.step(0.02)
+    assert !g.ears.music && g.ears.effects && g.phase == .Title && g.ears.tune_loud == 0.0
+    g.touch(1, 2, m.0, m.1)
+    g.touch(2, 0, s.0, s.1)
+    g.step(0.02)
+    g.ears.cues.clear()
+    for _ in 0..400u64 { g.step(0.0333) }
+    assert !g.ears.effects && g.ears.cues.is_empty() && g.choices() == 6
+    for d in g.ears.drones { assert d.loud == 0.0 }
+    let h = Game.new()
+    assert h.choices() == 0
+    h.choose(7)
+    assert h.view.fixed && !h.ears.music && !h.ears.effects && h.choices() == 7
+}
+
+test "a frozen race is silent except for the countryside, and the music steps back" {
+    let g = Game.new()
+    g.begin()
+    for _ in 0..260u64 { g.step(0.0166667) }
+    assert g.phase == .Racing
+    g.key(8, true)
+    g.step(0.0166667)
+    g.step(0.0166667)
+    assert g.paused && g.ears.tune_loud < 0.5 && g.ears.tune_loud > 0.0
+    for k in 0..9u64 { assert g.ears.drones[k].loud == 0.0 }
+    assert g.ears.drones[11].loud == 0.0
+}
+
+test "everything that is heard in a race is within reason, and every kind of sound turns up" {
+    let heard: Vec<u64> = []
+    for _ in 0..SOUND_COUNT { heard.push(0) }
+    let busiest: u64 = 0
+    for race in 0..6u64 {
+        let g = Game.new()
+        g.wild = Rng.new((race * 31 + 5).to_u32())
+        g.rng = Rng.new((race * 77 + 9).to_u32())
+        g.begin()
+        for k in 0..11400u64 {
+            // The computer's steering through the same keys a person uses, now and then a rocket, a mine or the nitro.
+            let wish = think(mut g, 0, 0.0166667)
+            g.key(0, wish.steer < -0.25)
+            g.key(1, wish.steer > 0.25)
+            g.key(2, wish.brake)
+            g.key(5, k % 240 < 60)
+            g.key(3, k % 500 == 100)
+            g.key(4, k % 700 == 300)
+            g.step(0.0166667)
+            busiest = std.num.max(busiest, g.ears.cues.len())
+            for c in g.ears.cues {
+                assert c.sound.to_u64() < SOUND_COUNT && c.loud > 0.0 && c.loud <= 1.0 && c.pitch > 0.7 && c.pitch < 1.4 && std.f32.abs(c.side) <= 1.0
+                heard[c.sound.to_u64()] += 1
+            }
+            g.ears.cues.clear()
+            for d in g.ears.drones { assert d.loud >= 0.0 && d.loud <= 1.01 && d.pitch > 0.24 && d.pitch < 2.7 && std.f32.abs(d.side) <= 1.0 }
+        }
+    }
+    let text = ""
+    for k in 0..SOUND_COUNT { text = "$text $k:${heard[k]}" }
+    let _ = dbg("busiest frame $busiest; heard $text")
+    for s in [S_MOO_A, S_EAGLE, S_NITRO_ON, S_NITRO_DRY, S_BACKFIRE, S_BOOM, S_BOOM_BIG, S_ROCKET, S_MINE_DROP, S_CRASH, S_THUD, S_RUSTLE, S_CRATE, S_REPAIR, S_FILLED, S_BEEP, S_GO, S_HONK_A, S_HONK_B, S_LAP, S_LAST_LAP, S_BACK, S_CHEER, S_SPLASH] { assert heard[s.to_u64()] > 0 }
+    assert heard[S_WIN.to_u64()] + heard[S_LOSE.to_u64()] == 6
+}
+
+test "the mixer copes with an empty bank and keeps in time" {
+    let nothing: Vec<u8> = []
+    let m = Mixer.new(nothing.view_of(), nothing.view_of(), 48000.0)
+    let g = Game.new()
+    g.begin()
+    let out: [f32; 512] = [0.5; 512]
+    for _ in 0..300u64 {
+        g.step(0.0166667)
+        m.hear(mut g.ears)
+        m.mix(mut out)
+        assert g.ears.cues.is_empty()
+        for v in out { assert v == 0.0 }
+    }
+}

@@ -1,0 +1,126 @@
+# Tests every change and builds all three versions. A version tag such as v0.4.0 also makes a release out of them.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test
+      - run: blood lint
+
+  web:
+    name: Browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq lld
+      - run: sh web/build.sh
+      - run: mkdir out && cp web/dist/prally.html out/prally-web.html
+      - uses: actions/upload-artifact@v7
+        with: { name: web, path: out, if-no-files-found: error }
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      # Android installs an update only if it is signed with the same key as before. The project's own key is a repository
+      # secret, so copies of this repository and pull requests get a key made on the spot instead.
+      - name: Build and sign
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+          PRALLY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME
+          mkdir out
+          if [ -n "$KEY" ]; then
+            printf '%s' "$KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
+            PRALLY_KEY=$RUNNER_TEMP/key.p12 sh android/build.sh
+            cp android/build/prally.apk out/prally-android.apk
+          else
+            unset PRALLY_KEY_PASSWORD
+            sh android/build.sh
+            cp android/build/prally.apk out/prally-android-test-key.apk
+          fi
+      - uses: actions/upload-artifact@v7
+        with: { name: android, path: out, if-no-files-found: error }
+
+  iphone:
+    name: iPhone
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - name: Get Apple's shader compiler
+        run: |
+          xcodebuild -version
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Build for iPhone, unsigned
+        run: |
+          xcodebuild -project ios/Prally.xcodeproj -target Prally -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" CODE_SIGNING_ALLOWED=NO build
+          mkdir -p out Payload
+          cp -R build/Release-iphoneos/Prally.app Payload/
+          zip -qr out/prally-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v7
+        with: { name: iphone, path: out, if-no-files-found: error }
+      - name: Build for the simulator
+        run: |
+          xcodebuild -project ios/Prally.xcodeproj -target Prally -configuration Release -sdk iphonesimulator \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" CODE_SIGNING_ALLOWED=NO build
+      - name: Start it in the simulator and take a picture
+        run: sh .github/simulator.sh build/Release-iphonesimulator/Prally.app pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: simulator, path: pictures, if-no-files-found: ignore }
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, web, android, iphone]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: built }
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$GITHUB_REF_NAME
+          mkdir files
+          cp built/web/prally-web.html built/iphone/prally-ios-unsigned.ipa files/
+          if [ -f built/android/prally-android.apk ]; then cp built/android/prally-android.apk files/
+          else echo "::warning::The secret ANDROID_KEY is not set. Add the APK to the release by hand: see docs/releasing.md"; fi
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "Prally ${TAG#v}" --notes-file "docs/releases/$TAG.md" --verify-tag
+          gh release upload "$TAG" files/* --clobber

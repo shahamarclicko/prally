@@ -1,0 +1,255 @@
+/// The river: where it runs, how it cuts into the land, and the moving water of river, ponds and rice fields.
+namespace prally
+
+/// How high the river stands, in metres. Ponds and fields each have their own height.
+pub const RIVER_Z: f32 = -1.5
+/// The bridge reaches this far either side of the middle of the river, and its deck rises this much in the middle.
+pub const SPAN: f32 = 15.5
+pub const HUMP: f32 = 0.9
+/// How high the bottom lies in the pools. Between them are shoals.
+const BED: f32 = -3.2
+/// From beyond the northern edge of the world, under the bridge, across the road, then west along the way home.
+const COURSE: [(f32, f32); 18] = [
+    (240.0, 300.0), (226.0, 226.0), (196.0, 160.0), (196.0, 108.0), (206.0, 58.0), (212.0, 8.0), (206.0, -44.0), (210.0, -72.0), (194.0, -100.0)
+    (166.0, -101.0), (138.0, -84.0), (112.0, -71.0), (86.0, -79.5), (60.0, -91.0), (30.0, -95.5), (-6.0, -104.0), (-50.0, -108.0), (-110.0, -114.0)
+]
+/// The map of distances to the middle of the river has a number every four metres.
+const REACH: f32 = 4.0
+const REACH_X: u64 = 131
+const REACH_Y: u64 = 105
+
+/// A point in the middle of the river, and which way it flows there.
+@derive(Copy)
+pub struct Flow { x: f32, y: f32, fx: f32, fy: f32 }
+
+pub struct River {
+    /// Two metres apart, going downstream.
+    mids: Vec<Flow>
+    far: Vec<f32>
+    /// Which of `mids` lie under the bridge and in the middle of the crossing.
+    bridge: u64
+    ford: u64
+}
+
+pub fn River.new() -> River {
+    let pts: Vec<(f32, f32)> = []
+    let n: u64 = 18
+    for i in 0..(n - 1) {
+        let b = COURSE[i]
+        let c = COURSE[i + 1]
+        let a = if i == 0 { (2.0 * b.0 - c.0, 2.0 * b.1 - c.1) } else { COURSE[i - 1] }
+        let d = if i + 2 >= n { (2.0 * c.0 - b.0, 2.0 * c.1 - b.1) } else { COURSE[i + 2] }
+        for k in 0..40u64 {
+            let t = k.to_f32() / 40.0
+            pts.push((curve(a.0, b.0, c.0, d.0, t), curve(a.1, b.1, c.1, d.1, t)))
+        }
+    }
+    let mids: Vec<Flow> = []
+    let walked: f32 = 0.0
+    let next: f32 = 0.0
+    for i in 0..(pts.len() - 1) {
+        let p = pts[i]
+        let q = pts[i + 1]
+        let len = std.f32.hypot(q.0 - p.0, q.1 - p.1)
+        while next < walked + len {
+            let t = (next - walked) / len
+            mids.push(Flow { x: std.f32.lerp(p.0, q.0, t), y: std.f32.lerp(p.1, q.1, t), fx: 0.0, fy: 0.0 })
+            next += 2.0
+        }
+        walked += len
+    }
+    let last = mids.len() - 1
+    for i in 0..(last + 1) {
+        let a = mids[if i == 0 { 0 } else { i - 1 }]
+        let b = mids[std.num.min(i + 1, last)]
+        let len = std.f32.hypot(b.x - a.x, b.y - a.y)
+        mids[i].fx = (b.x - a.x) / len
+        mids[i].fy = (b.y - a.y) / len
+    }
+    let far: Vec<f32> = Vec.with_capacity<f32>(REACH_X * REACH_Y)
+    for j in 0..REACH_Y {
+        for i in 0..REACH_X {
+            let x = LAND_X + i.to_f32() * REACH
+            let y = LAND_Y + j.to_f32() * REACH
+            let best: f32 = 1.0e12
+            for m in mids {
+                let dx = m.x - x
+                let dy = m.y - y
+                best = std.f32.min(best, dx * dx + dy * dy)
+            }
+            far.push(std.f32.sqrt(best))
+        }
+    }
+    let at: [u64; 2] = [0, 0]
+    let spots: [(f32, f32, f32); 2] = [CONTROL[AT_BRIDGE], CONTROL[AT_FORD]]
+    for k in 0..2u64 {
+        let best: f32 = 1.0e9
+        for i in 0..mids.len() {
+            let away = std.f32.hypot(mids[i].x - spots[k].0, mids[i].y - spots[k].1)
+            if away < best {
+                best = away
+                at[k] = i
+            }
+        }
+    }
+    River { mids: move mids, far: move far, bridge: at[0], ford: at[1] }
+}
+
+/// The middle of the river `i` metres down from where it enters the world.
+pub fn River.flow(r: River, i: u64) -> Flow {
+    let a = r.mids[i / 2]
+    if i % 2 == 0 || i / 2 + 1 >= r.mids.len() { return a }
+    let b = r.mids[i / 2 + 1]
+    let fx = a.fx + b.fx
+    let fy = a.fy + b.fy
+    let len = std.f32.hypot(fx, fy)
+    Flow { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, fx: fx / len, fy: fy / len }
+}
+
+/// Metres from a point to the middle of the river.
+pub fn River.away(r: River, x: f32, y: f32) -> f32 {
+    let u = std.f32.clamp((x - LAND_X) / REACH, 0.0, (REACH_X - 1).to_f32() - 0.001)
+    let v = std.f32.clamp((y - LAND_Y) / REACH, 0.0, (REACH_Y - 1).to_f32() - 0.001)
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let fu = u - i.to_f32()
+    let fv = v - j.to_f32()
+    let k = j * REACH_X + i
+    std.f32.lerp(std.f32.lerp(r.far[k], r.far[k + 1], fu), std.f32.lerp(r.far[k + REACH_X], r.far[k + REACH_X + 1], fu), fv)
+}
+
+/// How much of the land's own height is left at a distance from the river: 0 in its bed, 1 on dry land.
+fn bank(x: f32, y: f32, away: f32) -> f32 { std.f32.smoothstep(4.6, 13.6, away + (hills(x * 0.17, y * 0.17, 41) - 0.5) * 2.6) }
+
+/// How high the bottom of the river is: deep pools with shoals of sand between them.
+fn bottom(x: f32, y: f32) -> f32 { BED + 1.25 * std.f32.smoothstep(0.40, 0.80, hills(x * 0.062, y * 0.062, 43) * 0.7 + hills(x * 0.17, y * 0.17, 47) * 0.3) }
+
+/// Stones that break the surface: metres downstream of the bridge or, for `true`, of the crossing, metres to the left of
+/// the middle, and size. Boats keep to the middle.
+const STONES: [(bool, f32, f32, f32); 15] = [
+    (false, -14.0, 4.8, 1.15), (false, -11.0, -5.0, 0.80), (false, 12.0, 5.1, 0.90), (false, 15.0, -4.7, 1.20)
+    (true, -19.0, 4.6, 1.10), (true, -15.0, -5.2, 0.85), (true, 17.0, -4.8, 1.05), (true, 21.0, 4.7, 1.25)
+    (true, 118.0, 4.9, 1.20), (true, 141.0, -4.9, 1.05), (true, 146.0, -5.8, 0.75), (true, 170.0, 5.0, 1.0), (true, 193.0, -4.7, 1.20), (true, 214.0, 4.8, 0.95), (true, 236.0, -5.0, 1.15),
+]
+
+/// Where stone `k` lies.
+fn River.stone(r: River, k: u64) -> (f32, f32, f32) {
+    let s = STONES[k]
+    let i = ((if s.0 { r.ford } else { r.bridge }).to_f32() + s.1 * 0.5).to_u64()
+    let m = r.mids[std.num.min(i, r.mids.len() - 1)]
+    (m.x + m.fy * s.2, m.y - m.fx * s.2, s.3)
+}
+
+/// White water round the stones and the piers of the bridge: a collar on the side the current hits, and two arms that
+/// trail away behind.
+fn River.churned(r: River, x: f32, y: f32, m: Flow) -> f32 {
+    let white: f32 = 0.0
+    let b = CONTROL[AT_BRIDGE]
+    for k in 0..19u64 {
+        let s: (f32, f32, f32) = if k < 15 { r.stone(k) } else { (b.0 + [5.2f32, 5.2, -5.2, -5.2][k - 15], b.1 + [7.6f32, -7.6, 7.6, -7.6][k - 15], 0.8) }
+        let dx = x - s.0
+        let dy = y - s.1
+        if std.f32.abs(dx) > 11.0 || std.f32.abs(dy) > 11.0 { continue }
+        let along = dx * m.fx + dy * m.fy
+        let across = std.f32.abs(dx * m.fy - dy * m.fx)
+        let ring = (std.f32.hypot(dx, dy) - 1.15 * s.2) / 0.75
+        white = std.f32.max(white, std.f32.exp(0.0 - ring * ring) * (if along < 0.5 { 0.95 } else { 0.70 }))
+        if along > 0.0 {
+            let arm = (across - 0.95 * s.2 - along * 0.30) / (0.45 + along * 0.05)
+            white = std.f32.max(white, std.f32.exp(0.0 - arm * arm - along / 5.5) * 0.85)
+            let lee = across / (0.8 * s.2 + along * 0.12)
+            white = std.f32.max(white, std.f32.exp(0.0 - lee * lee - along / 3.5) * 0.62)
+        }
+    }
+    white
+}
+
+/// Where a point is on the bridge: metres along its middle, metres to the right, or nothing when it is not over the deck.
+fn Track.over_bridge(t: Track, x: f32, y: f32) -> Option<(f32, f32)> {
+    let b = CONTROL[AT_BRIDGE]
+    // The road runs due east here.
+    let u = x - b.0
+    let v = b.1 - y
+    if std.f32.abs(u) < SPAN && std.f32.abs(v) < 8.0 { .Some((u, v)) } else { .None }
+}
+
+/// How high the deck of the bridge is, `u` metres from its middle.
+pub fn deck(u: f32) -> f32 { CONTROL[AT_BRIDGE].2 + 0.09 + HUMP * (1.0 - u * u / (SPAN * SPAN)) }
+
+/// The height of whatever carries a car: the ground, or the deck of the bridge.
+pub fn Track.floor(t: Track, x: f32, y: f32) -> f32 { if t.over_bridge(x, y) is .Some(p) { deck(p.0) } else { t.ground(x, y) } }
+
+/// Depth of the water at a place, packed for the painter: from 1 metre above the surface to 3 metres below.
+fn sound_out(t: Track, x: f32, y: f32, z: f32) -> f32 { (z - t.ground(x, y) + 1.0) * 0.25 }
+
+/// Joins a grid of corners laid row by row, starting at `base`, leaving out squares that lie entirely on dry land.
+fn weave(mut l: Land, base: u64, wide: u64, from: u64, to: u64) {
+    for r in from..to {
+        for c in 0..(wide - 1) {
+            let a = base + r * wide + c
+            let wet = false
+            for k in [a, a + 1, a + wide, a + wide + 1] { if (l.corners[k].c & 255) > 38 { wet = true } }
+            if !wet { continue }
+            for k in [a, a + 1, a + wide + 1, a, a + wide + 1, a + wide] { l.order.push(k.to_u32()) }
+        }
+    }
+}
+
+/// Lays the water. Its corners carry what the painter needs: which way it flows (in place of a normal), how far across
+/// and along the river (in place of texture numbers), and as marks: depth, foam, whether the bed is road, and whether it flows.
+fn flood(mut l: Land, t: Track) {
+    let base = l.corners.len()
+    let wide: u64 = 25
+    let many = t.river.mids.len() * 2 - 1
+    let ford = CONTROL[AT_FORD]
+    for i in 0..many {
+        let m = t.river.flow(i)
+        for k in 0..wide {
+            let o = k.to_f32() - 12.0
+            let x = m.x + m.fy * o
+            let y = m.y - m.fx * o
+            // It runs thin and clear over the road, falls white over its lower edge, and calms down further on.
+            let near = std.f32.hypot(x - ford.0, y - ford.1) < 40.0
+            let off = if near { t.spot(x, y).away } else { 99.0 }
+            let below = (x - ford.0) * m.fx + (y - ford.1) * m.fy > 0.0
+            let foam = if !near { 0.0 } else if below { std.f32.max(0.16, std.f32.smoothstep(5.6, 7.6, off)) * (1.0 - std.f32.smoothstep(8.6, 20.0, off)) } else { 0.16 * (1.0 - std.f32.smoothstep(7.0, 11.0, off)) }
+            foam = std.f32.max(foam, t.river.churned(x, y, m))
+            let road = if near { 1.0 - std.f32.smoothstep(6.0, 8.5, off) } else { 0.0 }
+            let inside = x > LAND_X && x < LAND_X + LAND_W && y > LAND_Y && y < LAND_Y + LAND_H
+            let deep = if inside { sound_out(t, x, y, RIVER_Z) } else { 0.0 }
+            l.corners.push(Corner { x, y, z: RIVER_Z, n: pack_normal(m.fx, m.fy, 0.0), uv: pack_uv(o / 24.0 + 0.5, i.to_f32() / 1024.0), c: pack_marks(deep, foam, road, 1.0) })
+        }
+    }
+    let i: u64 = 0
+    while i + 1 < many {
+        let last = std.num.min(i + 16, many - 1)
+        let first = l.order.len()
+        weave(mut l, base, wide, i, last)
+        let m = t.river.flow((i + last) / 2)
+        if l.order.len() > first { l.tiles.push(Tile { x: m.x, y: m.y, z: RIVER_Z, r: 15.0, first: first.to_u32(), count: (l.order.len() - first).to_u32(), wet: true }) }
+        i = last
+    }
+    // Still water: a grid over each field and pond.
+    for p in t.patches {
+        let w: f32 = if p.kind == .Pond { p.w * 1.35 } else { p.w + 0.9 }
+        let h: f32 = if p.kind == .Pond { p.h * 1.35 } else { p.h + 0.9 }
+        let gap: f32 = if p.kind == .Pond { 1.8 } else { 4.0 }
+        let nx = std.f32.ceil(w * 2.0 / gap).to_u64() + 1
+        let ny = std.f32.ceil(h * 2.0 / gap).to_u64() + 1
+        let from = l.corners.len()
+        let s = std.f32.sin(p.turn)
+        let c = std.f32.cos(p.turn)
+        for j in 0..ny {
+            for i in 0..nx {
+                let u = w * (2.0 * i.to_f32() / (nx - 1).to_f32() - 1.0)
+                let v = h * (2.0 * j.to_f32() / (ny - 1).to_f32() - 1.0)
+                let x = p.x + u * c + v * s
+                let y = p.y - u * s + v * c
+                l.corners.push(Corner { x, y, z: p.z, n: pack_normal(0.0, 1.0, 0.0), uv: 0, c: pack_marks(sound_out(t, x, y, p.z), 0.0, if p.kind == .Pond { 0.0 } else { 0.5 }, 0.0) })
+            }
+        }
+        let first = l.order.len()
+        weave(mut l, from, nx, 0, ny - 1)
+        l.tiles.push(Tile { x: p.x, y: p.y, z: p.z, r: std.f32.hypot(w, h), first: first.to_u32(), count: (l.order.len() - first).to_u32(), wet: true })
+    }
+}

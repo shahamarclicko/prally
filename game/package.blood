@@ -1,0 +1,5 @@
+/// `prally`: the whole game. Rules, driving, rivals and drawing, with no platform code and no host access.
+Package {
+    name: "prally"
+    version: "0.1.0"
+}

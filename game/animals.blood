@@ -1,0 +1,257 @@
+/// Life in the background: cows that graze, look about and wander in their meadows, and an eagle that crosses the sky now
+/// and then. They are only there to look at and listen to. Nothing in the race knows about them, and no car can reach them.
+namespace prally
+
+@derive(Copy, Eq)
+pub enum Mood { Graze, Look, Walk }
+
+@derive(Copy)
+pub struct Cow {
+    x: f32
+    y: f32
+    /// Clockwise from north.
+    angle: f32
+    /// Which meadow it lives in, and which cow it is, from 0 to 2.
+    home: u64
+    kind: u64
+    mood: Mood
+    /// Seconds until it thinks of something else, and where it is walking.
+    wait: f32
+    to_x: f32
+    to_y: f32
+    /// Metres a second, and how far through a step it is, from 0 to 1.
+    pace: f32 = 0.0
+    step: f32 = 0.0
+    /// The head: 0 up, 1 in the grass; -1 looks left, 1 right.
+    low: f32 = 0.0
+    look: f32 = 0.0
+    tail: f32 = 0.0
+    /// Its own clock.
+    age: f32 = 0.0
+}
+
+/// Drawn a little larger than life, so they read as cows from a distance.
+pub const COW_SIZE: f32 = 1.4
+/// Two cows never come closer than this, middle to middle.
+const APART: f32 = 3.9
+/// Metres it moves in one full step of all four legs.
+const STRIDE: f32 = 2.1
+
+/// A place inside a meadow: `u` along it and `v` away from the road, both from 0 to 1.
+fn Track.pasture(t: Track, m: Meadow, u: f32, v: f32) -> (f32, f32) {
+    let k = std.f32.lerp(m.from.to_f32() + 0.9, m.to.to_f32() - 0.9, u)
+    let i = k.to_u64()
+    let f = k - i.to_f32()
+    let off = m.side * std.f32.lerp(m.near, m.far, v)
+    let a = t.at(i, off)
+    let b = t.at(i + 1, off)
+    (std.f32.lerp(a.0, b.0, f), std.f32.lerp(a.1, b.1, f))
+}
+
+fn gather(mut g: Game) {
+    g.cows.clear()
+    for h in 0..g.track.meadows.len() {
+        let m = g.track.meadows[h]
+        for k in 0..m.cows {
+            let u = (k.to_f32() + 0.5) / m.cows.to_f32()
+            let v: f32 = if k % 2 == 0 { 0.10 } else { 0.62 }
+            let p = g.track.pasture(m, u, v)
+            let angle = g.wild.between(0.0, std.f32.TAU)
+            let wait = g.wild.between(1.0, 6.0)
+            let age = g.wild.between(0.0, 60.0)
+            let grazes = k % 3 != 1
+            g.cows.push(Cow { x: p.0, y: p.1, angle, home: h, kind: (k + h) % 3, mood: if grazes { .Graze } else { .Look }, wait, to_x: p.0, to_y: p.1, low: if grazes { 1.0 } else { 0.0 }, age })
+        }
+    }
+}
+
+/// How much room there is round a place, not counting cow `me`: metres to the nearest other cow, or to where it is going.
+fn room(g: Game, me: u64, x: f32, y: f32) -> f32 {
+    let best: f32 = 1.0e9
+    for k in 0..g.cows.len() {
+        if k == me { continue }
+        let c = g.cows[k]
+        best = std.f32.min(best, std.f32.min(std.f32.hypot(c.x - x, c.y - y), std.f32.hypot(c.to_x - x, c.to_y - y)))
+    }
+    best
+}
+
+/// What cows do all day: eat, look up, and every so often take a few steps to fresher grass.
+fn graze(mut g: Game, dt: f32) {
+    for k in 0..g.cows.len() {
+        let c = g.cows[k]
+        c.age += dt
+        c.wait -= dt
+        let dx = c.to_x - c.x
+        let dy = c.to_y - c.y
+        let left = std.f32.hypot(dx, dy)
+        if c.mood == .Walk && (left < 0.25 || c.wait <= 0.0) {
+            c.to_x = c.x
+            c.to_y = c.y
+            c.mood = .Graze
+            c.wait = g.wild.between(4.0, 9.0)
+        } else if c.mood != .Walk && c.wait <= 0.0 {
+            let pick = g.wild.next()
+            c.mood = if pick < 0.38 { .Look } else { .Graze }
+            c.wait = if c.mood == .Look { g.wild.between(2.0, 4.5) } else { g.wild.between(4.0, 9.0) }
+            if pick > 0.45 {
+                // Somewhere new, not far away, that no other cow has or wants, with a clear way to it.
+                let u = g.wild.next()
+                let v = g.wild.next()
+                let p = g.track.pasture(g.track.meadows[c.home], u, v)
+                let far = std.f32.hypot(p.0 - c.x, p.1 - c.y)
+                let mid = ((p.0 + c.x) * 0.5, (p.1 + c.y) * 0.5)
+                if far > 2.0 && far < 10.0 && room(g, k, p.0, p.1) > APART + 0.4 && room(g, k, mid.0, mid.1) > APART {
+                    c.mood = .Walk
+                    c.to_x = p.0
+                    c.to_y = p.1
+                    c.wait = 24.0
+                }
+            }
+        }
+        let want: f32 = 0.0
+        if c.mood == .Walk {
+            let turn = tidy(std.f32.atan2(c.to_x - c.x, c.to_y - c.y) - c.angle)
+            c.angle = tidy(c.angle + std.f32.clamp(turn, -0.75, 0.75) * std.f32.min(1.0, dt * 1.6))
+            // It turns on the spot, more or less, before it walks off, and it waits for others.
+            want = 0.80 * std.f32.clamp(1.25 - std.f32.abs(turn), 0.12, 1.0)
+            let ahead = (c.x + std.f32.sin(c.angle) * 0.5, c.y + std.f32.cos(c.angle) * 0.5)
+            for j in 0..g.cows.len() {
+                let o = g.cows[j]
+                if j != k && std.f32.hypot(o.x - ahead.0, o.y - ahead.1) < APART { want = 0.0 }
+            }
+        }
+        c.pace += (want - c.pace) * (1.0 - fade(3.0, dt))
+        if want == 0.0 && c.pace < 0.04 { c.pace = 0.0 }
+        c.x += std.f32.sin(c.angle) * c.pace * dt
+        c.y += std.f32.cos(c.angle) * c.pace * dt
+        c.step = std.f32.fract(c.step + c.pace * dt / STRIDE)
+        // Head: down while it eats, with a tug now and then; up to look round.
+        let tug = 0.12 * std.f32.smoothstep(0.55, 1.0, std.f32.sin(c.age * 1.9))
+        let low: f32 = match c.mood { .Graze => 1.0 - tug, .Look => 0.0, .Walk => 0.22 + 0.05 * std.f32.sin(c.step * std.f32.TAU * 2.0) }
+        c.low += (low - c.low) * (1.0 - fade(2.4, dt))
+        let look: f32 = match c.mood { .Look => std.f32.clamp(1.6 * std.f32.sin(c.age * 0.55 + k.to_f32()), -1.0, 1.0), .Graze => 0.35 * std.f32.sin(c.age * 0.43 + k.to_f32()), .Walk => 0.0 }
+        c.look += (look - c.look) * (1.0 - fade(2.2, dt))
+        // The tail hangs, then lashes at the flies a few times.
+        c.tail = (0.10 + 0.62 * std.f32.smoothstep(0.1, 0.7, std.f32.sin(c.age * 0.8 + k.to_f32() * 2.0))) * std.f32.sin(c.age * 4.6)
+        g.cows[k] = c
+    }
+}
+
+/// How the painter is told the way a cow stands: see `walk` in shaders/thing.vert.glsl.
+fn Cow.posed(c: Cow, at: Thing) -> Thing {
+    let t = at
+    let stride = std.f32.clamp(c.pace / 0.7, 0.0, 1.0)
+    t.p = -1.0 - std.f32.floor(stride * 31.0) - std.f32.min(c.step, 0.999)
+    t.q = std.f32.floor((std.f32.clamp(c.look, -1.0, 1.0) + 1.0) * 31.5) + std.f32.clamp(c.low, 0.0, 0.999)
+    t.s = c.tail
+    t
+}
+
+/// The eagle flies in road measure, so it stays in the picture however fast the player goes.
+@derive(Copy)
+pub struct Eagle {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    angle: f32 = 0.0
+    pitch: f32 = 0.0
+    roll: f32 = 0.0
+    /// Seconds into this flight. Below zero it is somewhere else.
+    t: f32 = -9.0
+    /// Which of the FLIGHTS, and from which side: 1 right, -1 left.
+    path: u64 = 0
+    from: f32 = 1.0
+    /// Follows the player's place on the lap, smoothly even when the car does not.
+    base: f32 = 0.0
+    pace: f32 = 0.0
+    /// How high the road lies under the player, smoothed.
+    land: f32 = 0.0
+    /// How far through a beat of the wings it is, from 0 to 1. While it glides it stays near `GLIDE`.
+    beat: f32 = 0.0
+}
+
+/// Four ways to cross the sky, a key every 0.8 seconds: metres ahead of the player, metres to one side, and height above
+/// the player's stretch of road.
+/// None of them passes over the player's car.
+const FLIGHTS: [[(f32, f32, f32); 9]; 4] = [
+    [(-34.0, 27.0, 15.0), (-18.0, 19.0, 14.0), (-5.0, 12.5, 13.0), (5.0, 7.0, 12.0), (11.0, 1.0, 12.0), (15.0, -5.5, 12.0), (19.0, -12.5, 13.0), (23.0, -22.0, 15.0), (28.0, -36.0, 18.0)]
+    [(-42.0, 15.0, 16.0), (-26.0, 12.0, 14.0), (-11.0, 9.5, 12.5), (0.0, 8.2, 12.0), (8.0, 7.0, 12.0), (15.0, 5.5, 12.0), (23.0, 3.5, 13.0), (36.0, 2.0, 15.0), (56.0, 0.0, 18.0)]
+    [(-6.0, 28.0, 14.0), (0.0, 17.0, 13.0), (9.0, 8.0, 12.0), (16.0, 0.0, 12.0), (11.5, -6.5, 12.0), (6.0, 0.5, 12.0), (10.0, 8.0, 12.5), (18.0, 17.0, 14.0), (28.0, 30.0, 17.0)]
+    [(78.0, 2.0, 18.0), (56.0, 3.0, 16.0), (37.0, 4.0, 14.0), (21.0, 5.0, 12.5), (10.0, 6.5, 12.0), (0.0, 8.5, 12.0), (-12.0, 11.0, 13.5), (-28.0, 14.0, 16.0), (-48.0, 18.0, 18.0)]
+]
+const KEY_TIME: f32 = 0.8
+const FLIGHT_TIME: f32 = 4.8
+pub const EAGLE_SIZE: f32 = 1.9
+/// The moment of a beat when the wings lie flat, and how long one beat takes.
+const GLIDE: f32 = 0.40
+const BEAT: f32 = 0.62
+
+/// A point on the road: `along` metres from the start line, `side` metres right of the middle.
+pub fn Track.place(t: Track, along: f32, side: f32) -> (f32, f32) {
+    let n = t.nodes.len()
+    let k = std.f32.rem_euclid(along / (t.length / n.to_f32()), n.to_f32())
+    let i = std.num.min(k.to_u64(), n - 1)
+    let f = k - i.to_f32()
+    let a = t.at(i, side)
+    let b = t.at(i + 1, side)
+    (std.f32.lerp(a.0, b.0, f), std.f32.lerp(a.1, b.1, f))
+}
+
+fn soar(mut g: Game, dt: f32) {
+    if dt <= 0.0 { return }
+    let e = g.eagle
+    let me = g.progress(0) * g.track.length / g.track.nodes.len().to_f32()
+    let speed = std.f32.max(g.cars[0].speed(), 12.0)
+    if e.t < 0.0 {
+        e.t += dt
+        if e.t >= 0.0 && g.phase != .Racing { e.t = -1.0 }
+        if e.t >= 0.0 {
+            e = Eagle { t: 0.0, path: g.wild.below(4), from: if g.wild.next() < 0.5 { -1.0 } else { 1.0 }, base: me, pace: speed, land: g.poses[0].z }
+            let k = FLIGHTS[e.path]
+            let p = g.track.place(me + k[1].0, k[1].1 * e.from)
+            let q = g.track.place(me + k[2].0 + speed * KEY_TIME, k[2].1 * e.from)
+            e.x = p.0
+            e.y = p.1
+            e.z = e.land + k[1].2
+            e.angle = std.f32.atan2(q.0 - p.0, q.1 - p.1)
+        }
+        g.eagle = e
+        return
+    }
+    // It calls once, soon after it comes into view.
+    if e.t < 0.9 && e.t + dt >= 0.9 {
+        let pitch = vary(mut g, 0.05)
+        cue_at(mut g, S_EAGLE, e.x, e.y, 24.0, 1.0, pitch)
+    }
+    e.t += dt
+    e.pace += (speed - e.pace) * (1.0 - fade(3.0, dt))
+    e.base += (e.pace + (me - e.base) * 1.6) * dt
+    if e.t >= FLIGHT_TIME {
+        g.eagle = Eagle { t: 0.0 - g.wild.between(5.0, 19.0) }
+        return
+    }
+    let i = (e.t / KEY_TIME).to_u64()
+    let f = e.t / KEY_TIME - i.to_f32()
+    let k = FLIGHTS[e.path]
+    let ahead = curve(k[i].0, k[i + 1].0, k[i + 2].0, k[i + 3].0, f)
+    let side = curve(k[i].1, k[i + 1].1, k[i + 2].1, k[i + 3].1, f) * e.from
+    e.land += (g.poses[0].z - e.land) * (1.0 - fade(1.5, dt))
+    let z = e.land + curve(k[i].2, k[i + 1].2, k[i + 2].2, k[i + 3].2, f)
+    let p = g.track.place(e.base + ahead, side)
+    let vx = (p.0 - e.x) / dt
+    let vy = (p.1 - e.y) / dt
+    let turn = tidy(std.f32.atan2(vx, vy) - e.angle)
+    let soft = 1.0 - fade(7.0, dt)
+    e.angle = tidy(e.angle + turn * soft)
+    e.roll += (std.f32.clamp(turn * 5.0, -0.8, 0.8) - e.roll) * soft
+    e.pitch += (std.f32.clamp((z - e.z) / dt * 0.035, -0.3, 0.4) - e.pitch) * soft
+    e.x = p.0
+    e.y = p.1
+    e.z = z
+    // A few strong beats, then a glide: the wings stop where they lie flat and only rock a little.
+    let glides = std.f32.sin(e.t * 1.9 + e.path.to_f32()) < -0.1
+    let on = std.f32.fract(e.beat + dt / BEAT)
+    e.beat = if !glides { on } else if e.beat <= GLIDE && on >= GLIDE - 0.02 || std.f32.abs(e.beat - GLIDE) < 0.06 { GLIDE + 0.045 * std.f32.sin(e.t * 2.6) } else { on }
+    g.eagle = e
+}

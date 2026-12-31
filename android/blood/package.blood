@@ -1,0 +1,10 @@
+/// `prallydroid`: the game as the library an Android app loads. Java calls these functions by name.
+Package {
+    name: "prallydroid"
+    version: "0.1.0"
+    deps: [Dep { name: "prally" }]
+    ffi: Ffi {
+        symbols: ["Java_com_clicko_prally_Blood_*", "glBufferSubData", "glTexSubImage2D", "AAudio*", "pread"]
+        common: Link { libs: ["GLESv3", "aaudio"] }
+    }
+}

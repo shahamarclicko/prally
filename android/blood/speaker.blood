@@ -1,0 +1,164 @@
+/// Sound on Android: the game's own mixer feeds AAudio, the system's way to the loudspeaker.
+/// Java gives this a thread of its own, so a slow picture never makes the sound stutter.
+namespace prallydroid
+
+extern service AAudio {
+    fn plan(mut builder: u64) -> i32 = "AAudio_createStreamBuilder"
+    fn set_format(builder: u64, format: i32) = "AAudioStreamBuilder_setFormat"
+    fn set_sides(builder: u64, count: i32) = "AAudioStreamBuilder_setChannelCount"
+    fn set_pace(builder: u64, mode: i32) = "AAudioStreamBuilder_setPerformanceMode"
+    fn set_use(builder: u64, use_: i32) = "AAudioStreamBuilder_setUsage"
+    fn set_capacity(builder: u64, frames: i32) = "AAudioStreamBuilder_setBufferCapacityInFrames"
+    fn open(builder: u64, mut stream: u64) -> i32 = "AAudioStreamBuilder_openStream"
+    fn drop_plan(builder: u64) -> i32 = "AAudioStreamBuilder_delete"
+    fn rate(stream: u64) -> i32 = "AAudioStream_getSampleRate"
+    fn burst(stream: u64) -> i32 = "AAudioStream_getFramesPerBurst"
+    fn capacity(stream: u64) -> i32 = "AAudioStream_getBufferCapacityInFrames"
+    fn set_size(stream: u64, frames: i32) -> i32 = "AAudioStream_setBufferSizeInFrames"
+    fn gaps(stream: u64) -> i32 = "AAudioStream_getXRunCount"
+    fn start(stream: u64) -> i32 = "AAudioStream_requestStart"
+    /// Takes what fits and says how much that was. Never waits when `wait` is 0.
+    fn write(stream: u64, @ptr from: [f32], frames: i32, wait: i64) -> i32 = "AAudioStream_write"
+    fn stop(stream: u64) -> i32 = "AAudioStream_requestStop"
+    fn close(stream: u64) -> i32 = "AAudioStream_close"
+}
+
+extern service File {
+    fn read(file: i32, @ptr mut into: [u8], bytes: u64, at: i64) -> i64 = "pread"
+}
+
+/// What `aaudio/AAudio.h` calls these.
+const FLOATS: i32 = 2
+const FOR_A_GAME: i32 = 14
+const QUICK: i32 = 12
+const STEADY: i32 = 10
+
+/// Frames mixed at a time: four thousandths of a second.
+const BLOCK: u64 = 192
+
+struct Speaker {
+    mixer: prally.Mixer
+    /// The open stream, or 0.
+    stream: u64
+    rate: i32
+    /// Frames that wait in the stream, the smallest step for that number, and the most it can be.
+    size: i32
+    burst: i32
+    most: i32
+    /// How often the stream ran dry.
+    gaps: i32
+    /// Mixed sound that did not fit last time starts at `from`.
+    block: Vec<f32>
+    from: u64
+}
+
+/// Reads part of an open file. Shorter than asked if it ends early.
+fn load(file: i32, at: i64, bytes: i64) -> Vec<u8> needs { File } {
+    let n = std.num.max(bytes, 0).to_u64()
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    let done: u64 = 0
+    while done < n {
+        let got = File.read(file, mut out[done..n], n - done, at + done.to_i64())
+        if got <= 0 { break }
+        done += got.to_u64()
+    }
+    out.truncate(done)
+    out
+}
+
+/// Unpacks all sounds. Takes a moment, so call it away from the drawing thread. Both files lie uncompressed in the app.
+@export("Java_com_clicko_prally_Blood_speaker")
+pub fn speaker(_env: u64, _class: u64, sounds: i32, sounds_at: i64, sounds_bytes: i64, music: i32, music_at: i64, music_bytes: i64) -> u64 needs { File } {
+    let a = load(sounds, sounds_at, sounds_bytes)
+    let b = load(music, music_at, music_bytes)
+    std.hot.box_new_shared<Speaker>(Speaker { mixer: prally.Mixer.new(a.view_of(), b.view_of(), 48000.0), stream: 0, rate: 0, size: 0, burst: 0, most: 0, gaps: 0, block: Vec.filled(BLOCK * 2, 0.0f32), from: BLOCK * 2 })
+}
+
+/// Opens a stream to whatever plays sound now. Quick ones answer within a few hundredths of a second, but some phones give
+/// them too little room to survive a busy moment. Those get a steady one.
+fn connect(mut s: Speaker) -> bool needs { AAudio } {
+    for pace in [QUICK, STEADY] {
+        let plan: u64 = 0
+        if AAudio.plan(mut plan) != 0 || plan == 0 { return false }
+        AAudio.set_format(plan, FLOATS)
+        AAudio.set_sides(plan, 2)
+        AAudio.set_use(plan, FOR_A_GAME)
+        AAudio.set_pace(plan, pace)
+        AAudio.set_capacity(plan, 4096)
+        let stream: u64 = 0
+        let trouble = AAudio.open(plan, mut stream)
+        let _ = AAudio.drop_plan(plan)
+        if trouble != 0 || stream == 0 { continue }
+        s.rate = std.num.max(AAudio.rate(stream), 8000)
+        s.burst = std.num.max(AAudio.burst(stream), 16)
+        s.most = AAudio.capacity(stream)
+        if (s.most < s.rate / 40 && pace == QUICK) || AAudio.start(stream) != 0 {
+            let _ = AAudio.close(stream)
+            continue
+        }
+        s.stream = stream
+        s.gaps = 0
+        s.mixer.retune(s.rate.to_f32())
+        // Thirty thousandths of a second to begin with, in whole steps.
+        s.size = AAudio.set_size(stream, std.num.min((s.rate * 3 / 100 / s.burst + 1) * s.burst, s.most))
+        return true
+    }
+    false
+}
+
+/// Fills the stream. Returns how many thousandths of a second may pass until the next call, or 0 if the phone has nothing
+/// to play sound with at the moment.
+@export("Java_com_clicko_prally_Blood_play")
+pub fn play(_env: u64, _class: u64, speaker: u64) -> u32 needs { AAudio } {
+    let .Some(s) = std.hot.try_box_take<Speaker>(speaker) else { return 0 }
+    let wait: u32 = 0
+    if s.stream != 0 || connect(mut s) {
+        for _ in 0..64u64 {
+            if s.from >= s.block.len() {
+                s.mixer.mix(mut s.block)
+                s.from = 0
+            }
+            let left = (s.block.len() - s.from) / 2
+            let took = AAudio.write(s.stream, s.block.view_of()[s.from..s.block.len()], left.to_i32(), 0)
+            if took < 0 {
+                // Headphones came out, or something else took the loudspeaker away. The next call connects again.
+                let _ = AAudio.close(s.stream)
+                s.stream = 0
+                break
+            }
+            s.from += took.to_u64() * 2
+            if took.to_u64() < left { break }
+        }
+        if s.stream != 0 {
+            let gaps = AAudio.gaps(s.stream)
+            if gaps > s.gaps && s.size < s.most { s.size = AAudio.set_size(s.stream, std.num.min(s.size + s.burst, s.most)) }
+            s.gaps = gaps
+            wait = std.num.clamp(s.size * 250 / s.rate, 2, 10).to_u32()
+        } else { wait = 20 }
+    }
+    std.hot.box_put<Speaker>(speaker, move s)
+    wait
+}
+
+/// Passes on what the game wants to be heard. The drawing thread calls it after every frame.
+@export("Java_com_clicko_prally_Blood_hear")
+pub fn hear(_env: u64, _class: u64, speaker: u64, game: u64) {
+    let .Some(s) = std.hot.try_box_take<Speaker>(speaker) else { return }
+    if std.hot.try_box_take<prally.Game>(game) is .Some(g) {
+        s.mixer.hear(mut g.ears)
+        std.hot.box_put<prally.Game>(game, move g)
+    }
+    std.hot.box_put<Speaker>(speaker, move s)
+}
+
+/// Lets go of the loudspeaker. `play` takes it again.
+@export("Java_com_clicko_prally_Blood_hush")
+pub fn hush(_env: u64, _class: u64, speaker: u64) needs { AAudio } {
+    let .Some(s) = std.hot.try_box_take<Speaker>(speaker) else { return }
+    if s.stream != 0 {
+        let _ = AAudio.stop(s.stream)
+        let _ = AAudio.close(s.stream)
+        s.stream = 0
+    }
+    std.hot.box_put<Speaker>(speaker, move s)
+}

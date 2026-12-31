@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<!-- Prally. MIT licence, copyright (c) 2026 Clicko Digital. Source, credits and the licences of everything inside:
+     https://github.com/shahamarclicko/prally -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Prally</title>
+<meta name="claude:search" content="Prally is a playable 3D combat racing game for phones, seen from above. Race three rivals over three laps of a dirt road: a village, a mountain pass above a lake, a bamboo grove, rice paddies, an arched bridge over a flowing river, a mustard hill with windmills, rocks with a Ferris wheel, muddy stretches and a splash through the river. Steering with on-screen buttons, with rockets, mines and turbo. Modelled rally cars and trees, sunlight with real shadows, cows grazing behind fences and an eagle that flies over now and then. Music, engines, explosions, water and animal calls, each with an on/off button; also works with a keyboard. An arcade rally racer in the spirit of early mobile racing games.">
+<style>
+  html, body { margin: 0; height: 100%; background: #14181f; overflow: hidden; overscroll-behavior: none }
+  body { padding: 0; position: fixed; inset: 0 }
+  canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; outline: none }
+  #probe { position: fixed; top: 0; visibility: hidden; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) }
+  #wait { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; color: #fff6e3; font: 600 15px/1.4 system-ui; letter-spacing: .04em; pointer-events: none }
+  #wait i { display: block; width: 160px; height: 6px; border-radius: 3px; background: #2b323d; overflow: hidden }
+  #wait i::after { content: ''; display: block; width: calc(var(--done, 0) * 100%); height: 100%; background: #ffc62a; transition: width .15s }
+  #trouble { position: fixed; inset: 0; display: none; place-content: center; padding: 24px; color: #fff6e3; font: 16px/1.5 system-ui; text-align: center }
+</style>
+</head>
+<body>
+<canvas id="screen" tabindex="0" aria-label="Prally, a racing game seen from above. Left and right arrows steer, down brakes, up is turbo, space fires a rocket, M drops a mine, C changes the camera, N turns the music on or off, B the sound effects, P pauses, enter starts."></canvas>
+<div id="probe"></div>
+<div id="wait">Building the track<i></i></div>
+<p id="trouble" role="alert"></p>
+<script type="module">
+/*PARTS*/
+const canvas = document.getElementById('screen')
+const wait = document.getElementById('wait')
+const fail = words => { wait.remove(); const t = document.getElementById('trouble'); t.textContent = words; t.style.display = 'grid' }
+
+// Pictures, and the texture slot each one keeps for good. The last three are read as they are: two are already in screen
+// colours, and the third holds numbers.
+const PICTURES = ['grass', 'meadow', 'dirt', 'rough', 'rock', 'props', 'cars', 'leaves', 'sprites', 'badge', 'waves']
+const MAP = 11, SHADE = 12, SHADE_DOTS = 2048
+// Looks, in the order of shaders/build.py.
+const GROUND = 2, PROPS = 3, LEAF = 6, WATER = 7, SPRITE = 8, GLASS = 9
+// The most the game ever sends. Sizes in bytes match game/stage.blood.
+const MAP_WIDE = 1040, MAP_HIGH = 832
+const MOST = { corners: 125000, order: 640000, map: MAP_WIDE * MAP_HIGH * 4, batches: 400, things: 3000, loose: 60000 }
+const CORNER = 24, THING = 64, BATCH = 32
+
+async function part(name) {
+  if (window.PRALLY) return window.PRALLY(name)
+  const r = await fetch((name === 'prally.wasm' ? '' : name.endsWith('.mp3') ? '../music/' : '../../assets/') + name)
+  if (!r.ok) throw new Error('missing ' + name)
+  return new Uint8Array(await r.arrayBuffer())
+}
+
+function open(gl) {
+  const program = (vert, frag) => {
+    const p = gl.createProgram()
+    for (const [kind, source] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]]) {
+      const s = gl.createShader(kind)
+      gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(p, s)
+    }
+    gl.linkProgram(p)
+    return p
+  }
+  const check = (p, name) => {
+    if (gl.getProgramParameter(p, gl.LINK_STATUS)) return
+    const words = gl.getAttachedShaders(p).map(s => gl.getShaderInfoLog(s)).join(' ')
+    throw new Error(name + ': ' + (words.trim() || gl.getProgramInfoLog(p)))
+  }
+  return { program, check }
+}
+
+// Everything that is heard. The game says what sounds, how loud and from which side; this only plays it.
+async function listen(blood, game, room, view) {
+  const Context = window.AudioContext || window.webkitAudioContext
+  if (!Context) return { play() {} }
+  const ctx = new Context({ latencyHint: 'interactive' })
+  const all = ctx.createGain(), cap = ctx.createDynamicsCompressor()
+  all.gain.value = 0.8
+  cap.threshold.value = -4; cap.knee.value = 3; cap.ratio.value = 12; cap.attack.value = 0.003; cap.release.value = 0.2
+  all.connect(cap); cap.connect(ctx.destination)
+  // Browsers stay silent until the first tap or key, and phones fall silent again when the page is left.
+  const wake = () => { if (ctx.state !== 'running' && !document.hidden) ctx.resume().catch(() => {}) }
+  for (const kind of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) addEventListener(kind, wake, { capture: true, passive: true })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) ctx.suspend().catch(() => {}); else wake() })
+
+  const [bank, race, title] = await Promise.all(['sounds.bin', 'race.mp3', 'title.mp3'].map(part))
+  // Both tunes start a quarter of a second early and end as much too late, because browsers do not agree on how much of an
+  // MP3 to trim. Any stretch of exactly the right length goes round without a seam.
+  const tunes = await Promise.all([race, title].map(b => ctx.decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))))
+  const long = [0, 1].map(k => blood.prally_tune(k) / 32000)
+
+  const packed = room(bank.length); view(Uint8Array, packed, bank.length).set(bank)
+  const sizes = []
+  for (let k = 0, n; (n = blood.prally_sound(k) >>> 0); k++) sizes.push(n & 0x7fffffff)
+  const open = room(Math.max(...sizes) * 4)
+  const sounds = []
+  for (let k = 0; k < sizes.length; k++) {
+    const b = ctx.createBuffer(1, sizes[k], 32000)
+    blood.prally_unpack(packed, bank.length, k, open, sizes[k])
+    b.copyToChannel(view(Float32Array, open, sizes[k]).slice(), 0)
+    sounds.push(b)
+    // Unpacking must not hold up a frame.
+    if (k % 3 === 2) await new Promise(r => setTimeout(r))
+  }
+
+  const source = (buffer, loud, pitch, side, loop) => {
+    const s = ctx.createBufferSource(), g = ctx.createGain()
+    s.buffer = buffer; s.loop = !!loop; s.playbackRate.value = pitch; g.gain.value = loud
+    s.connect(g)
+    let pan = null, out = g
+    if (side !== null && ctx.createStereoPanner) { pan = ctx.createStereoPanner(); pan.pan.value = side; g.connect(pan); out = pan }
+    out.connect(all)
+    return { s, g, pan, out, was: [loud, pitch, side] }
+  }
+  // A panner makes a sound in the middle quieter by this much; the game does not expect that.
+  const FULL = Math.SQRT2
+  const ease = (voice, i, param, to, slow) => { if (Math.abs(voice.was[i] - to) > 0.004) { voice.was[i] = to; param.setTargetAtTime(to, ctx.currentTime, slow) } }
+  const DRONES = 13, drones = []
+  for (let k = 0; k < DRONES; k++) {
+    const b = sounds[blood.prally_drone(k)], d = source(b, 0, 1, 0, true)
+    d.s.start(0, (k * 0.0847) % b.duration)
+    drones.push(d)
+  }
+  const at = { cues: room(32 * 16), drones: room(DRONES * 12), tune: room(12) }
+  let tune = 0, song = null
+  return {
+    play() {
+      const n = blood.prally_hear(game, at.cues, 32, at.drones, DRONES, at.tune, 3)
+      if (ctx.state !== 'running') return
+      const id = view(Uint32Array, at.cues, n * 4), cue = view(Float32Array, at.cues, n * 4)
+      for (let i = 0; i < n * 4; i += 4) {
+        const v = source(sounds[id[i]], cue[i + 1] * FULL, cue[i + 2], cue[i + 3], false)
+        v.s.onended = () => v.out.disconnect()
+        v.s.start()
+      }
+      const now = view(Float32Array, at.drones, DRONES * 3)
+      drones.forEach((d, k) => { ease(d, 0, d.g.gain, now[k * 3] * FULL, 0.03); ease(d, 1, d.s.playbackRate, now[k * 3 + 1], 0.03); if (d.pan) ease(d, 2, d.pan.pan, now[k * 3 + 2], 0.05) })
+      const [want, loud, fast] = view(Float32Array, at.tune, 3)
+      if (want !== tune) {
+        if (song) { const old = song; old.g.gain.setTargetAtTime(0, ctx.currentTime, 0.12); old.s.stop(ctx.currentTime + 0.8); old.s.onended = () => old.out.disconnect() }
+        tune = want; song = null
+        if (want > 0) {
+          song = source(tunes[want - 1], 0, 1, null, true)
+          song.s.loopStart = 0.125; song.s.loopEnd = 0.125 + long[want - 1]
+          song.s.start(0, 0.25)
+        }
+      }
+      if (song) { ease(song, 0, song.g.gain, loud, 0.05); ease(song, 1, song.s.playbackRate, fast, 0.05) }
+    }
+  }
+}
+
+async function start() {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' })
+  if (!gl) return fail('This browser has no WebGL 2, which the game needs to draw.')
+  let done = 0
+  const step = async work => { const r = await work; wait.style.setProperty('--done', ++done / (PICTURES.length + 4)); return r }
+
+  // Ask for all the parts at once; shaders compile while pictures unpack.
+  const tools = open(gl)
+  const text = new TextDecoder().decode(await step(part('looks.txt')))
+  const pieces = text.split(/^=== (\w+) (vert|frag)\n/m).slice(1)
+  const looks = []
+  // Without smoothed edges, things in front of the player's car are made see-through dot by dot instead.
+  const coarse = gl.getParameter(gl.SAMPLES) < 2
+  const paintable = source => coarse ? source.replace('\n', '\n#define COARSE\n') : source
+  for (let i = 0; i < pieces.length; i += 6) looks.push({ name: pieces[i], program: tools.program(pieces[i + 2], paintable(pieces[i + 5])) })
+
+  const sharpen = gl.getExtension('EXT_texture_filter_anisotropic')
+  const picture = async (name, slot) => {
+    const bytes = await part(name + '.webp')
+    const file = new Blob([bytes], { type: 'image/webp' })
+    const image = await createImageBitmap(file, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    gl.activeTexture(gl.TEXTURE0 + slot)
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+    gl.texImage2D(gl.TEXTURE_2D, 0, slot < 8 ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image)
+    gl.generateMipmap(gl.TEXTURE_2D)
+    const wrap = slot < 5 || slot === 10 ? gl.REPEAT : gl.CLAMP_TO_EDGE
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    if (sharpen && slot < 7) gl.texParameterf(gl.TEXTURE_2D, sharpen.TEXTURE_MAX_ANISOTROPY_EXT, 4)
+    image.close?.()
+  }
+  const [wasm, models] = await Promise.all([step(part('prally.wasm')), step(part('models.bin')), ...PICTURES.map((n, i) => step(picture(n, i)))])
+
+  const { instance } = await WebAssembly.instantiate(wasm, {})
+  const blood = instance.exports
+  blood.__wasm_call_ctors?.()
+  const game = blood.prally_open()
+  // The player's choices from last time: camera, music and sound.
+  const kept = { get() { try { return +localStorage.getItem('prally') || 0 } catch { return 0 } }, set(bits) { try { localStorage.setItem('prally', bits) } catch {} } }
+  let choices = kept.get()
+  blood.prally_choose(game, choices)
+  const room = bytes => blood.blood_alloc(bytes, 16) >>> 0
+  const view = (Kind, at, n) => new Kind(blood.memory.buffer, at, n)
+
+  // The ground: made once by the game, then it lives on the graphics chip.
+  const land = { corners: room(MOST.corners * CORNER), order: room(MOST.order * 4), map: room(MOST.map) }
+  const sizes = BigInt.asUintN(64, blood.prally_ground(game, land.corners, MOST.corners, land.order, MOST.order, land.map, MOST.map))
+  const corners = Number(sizes & 0xffffffffn), order = Number(sizes >> 32n)
+  gl.activeTexture(gl.TEXTURE0 + MAP)
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, MAP_WIDE, MAP_HIGH, 0, gl.RGBA, gl.UNSIGNED_BYTE, view(Uint8Array, land.map, MOST.map))
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+
+  const buffer = (kind, data, use) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, use); return b }
+  const shape = () => {
+    for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i)
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, CORNER, 0)
+    gl.vertexAttribPointer(1, 3, gl.BYTE, true, CORNER, 12)
+    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, true, CORNER, 16)
+    gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, CORNER, 20)
+  }
+  const ground = gl.createVertexArray()
+  gl.bindVertexArray(ground)
+  buffer(gl.ARRAY_BUFFER, view(Uint8Array, land.corners, corners * CORNER), gl.STATIC_DRAW); shape()
+  buffer(gl.ELEMENT_ARRAY_BUFFER, view(Uint32Array, land.order, order), gl.STATIC_DRAW)
+
+  const solid = gl.createVertexArray()
+  gl.bindVertexArray(solid)
+  const [many, links] = new Uint32Array(models.buffer, models.byteOffset, 2)
+  buffer(gl.ARRAY_BUFFER, models.subarray(8, 8 + many * CORNER), gl.STATIC_DRAW); shape()
+  buffer(gl.ELEMENT_ARRAY_BUFFER, models.subarray(8 + many * CORNER, 8 + many * CORNER + links * 4), gl.STATIC_DRAW)
+  const placed = buffer(gl.ARRAY_BUFFER, MOST.things * THING, gl.DYNAMIC_DRAW)
+  for (let i = 4; i < 9; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1) }
+
+  const loose = gl.createVertexArray()
+  gl.bindVertexArray(loose)
+  const scraps = buffer(gl.ARRAY_BUFFER, MOST.loose * CORNER, gl.DYNAMIC_DRAW)
+  for (let i = 0; i < 3; i++) gl.enableVertexAttribArray(i)
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, CORNER, 0)
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, CORNER, 12)
+  gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, CORNER, 20)
+
+  // The picture the sun sees: how far everything is from it.
+  gl.activeTexture(gl.TEXTURE0 + SHADE)
+  const shade = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, shade)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADE_DOTS, SHADE_DOTS)
+  for (const [k, v] of [[gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+  const dark = gl.createFramebuffer()
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dark)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shade, 0)
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  const light = buffer(gl.UNIFORM_BUFFER, 256, gl.DYNAMIC_DRAW)
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, light)
+  for (const { name, program } of looks) {
+    tools.check(program, name)
+    gl.useProgram(program)
+    const at = gl.getUniformBlockIndex(program, 'Frame')
+    if (at !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, at, 0)
+    ;[...PICTURES, 'map', 'shade'].forEach((n, i) => { const u = gl.getUniformLocation(program, n); if (u) gl.uniform1i(u, i) })
+  }
+
+  const lists = { light: room(256), batches: room(MOST.batches * BATCH), things: room(MOST.things * THING), loose: room(MOST.loose * CORNER), counts: room(16) }
+
+  const paint = () => {
+    blood.prally_lists(game, lists.light, 64, lists.batches, MOST.batches, lists.things, MOST.things, lists.loose, MOST.loose, lists.counts, 3)
+    const [batches, things, bits] = view(Uint32Array, lists.counts, 3)
+    const list = view(Uint32Array, lists.batches, batches * 8)
+    gl.bindBuffer(gl.UNIFORM_BUFFER, light); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, view(Uint8Array, lists.light, 256))
+    gl.bindBuffer(gl.ARRAY_BUFFER, scraps); gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(Uint8Array, lists.loose, bits * CORNER))
+    gl.bindBuffer(gl.ARRAY_BUFFER, placed); gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(Uint8Array, lists.things, things * THING))
+    let pass = -1, look = -1
+    for (let i = 0; i < batches; i++) {
+      const [where, how, first, count, from, copies] = list.subarray(i * 8, i * 8 + 6)
+      if (where !== pass) {
+        pass = where; look = -1
+        gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+        if (pass === 0) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, dark); gl.viewport(0, 0, SHADE_DOTS, SHADE_DOTS)
+          gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.6, 4)
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height)
+          gl.disable(gl.POLYGON_OFFSET_FILL); gl.clearColor(0.55, 0.62, 0.64, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+        }
+      }
+      if (how !== look) {
+        look = how
+        gl.useProgram(looks[how].program)
+        gl.bindVertexArray(how === GROUND || how === WATER ? ground : how >= SPRITE ? loose : solid)
+        if (pass === 1) {
+          if (how >= PROPS && how < LEAF) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE)
+          if (how === LEAF || how === PROPS) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+          if (how >= WATER) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false) }
+          if (how === GLASS) gl.disable(gl.DEPTH_TEST)
+        } else gl.disable(gl.CULL_FACE)
+      }
+      if (how >= SPRITE) gl.drawArrays(gl.TRIANGLES, first, count)
+      else if (how === GROUND || how === WATER) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4)
+      else {
+        const at = from * THING
+        for (let k = 0; k < 3; k++) gl.vertexAttribPointer(4 + k, 4, gl.FLOAT, false, THING, at + k * 16)
+        gl.vertexAttribPointer(7, 4, gl.UNSIGNED_BYTE, true, THING, at + 48)
+        gl.vertexAttribPointer(8, 3, gl.FLOAT, false, THING, at + 52)
+        gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4, copies)
+      }
+    }
+    gl.depthMask(true)
+  }
+
+  // As sharp as the screen, unless that makes it slow.
+  let ease = 1, slow = 0, seen = 0
+  const probe = getComputedStyle(document.getElementById('probe'))
+  const fit = () => {
+    const w = canvas.clientWidth, h = canvas.clientHeight, sharp = Math.min(devicePixelRatio || 1, 2.25) * ease
+    canvas.width = Math.round(w * sharp); canvas.height = Math.round(h * sharp)
+    blood.prally_resize(game, w, h, parseFloat(probe.paddingTop) || 0, Math.max(parseFloat(probe.paddingBottom) || 0, 10))
+  }
+  new ResizeObserver(fit).observe(canvas); fit()
+
+  const finger = (e, phase) => {
+    e.preventDefault()
+    const box = canvas.getBoundingClientRect()
+    blood.prally_touch(game, e.pointerId >>> 0, phase, e.clientX - box.left, e.clientY - box.top)
+  }
+  canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture?.(e.pointerId); canvas.focus(); finger(e, 0) })
+  canvas.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') finger(e, 1) })
+  for (const end of ['pointerup', 'pointercancel']) canvas.addEventListener(end, e => finger(e, 2))
+  canvas.addEventListener('contextmenu', e => e.preventDefault())
+
+  const KEYS = { ArrowLeft: 0, KeyA: 0, ArrowRight: 1, KeyD: 1, ArrowDown: 2, KeyS: 2, Space: 3, KeyM: 4, ShiftLeft: 5, ShiftRight: 5, ArrowUp: 5, KeyW: 5, Enter: 6, KeyC: 7, KeyP: 8, Escape: 8, KeyN: 9, KeyB: 10 }
+  const press = down => e => {
+    if (!(e.code in KEYS) || e.metaKey || e.ctrlKey) return
+    e.preventDefault()
+    blood.prally_key(game, KEYS[e.code], down)
+  }
+  addEventListener('keydown', press(1)); addEventListener('keyup', press(0))
+  for (const away of ['blur', 'pagehide']) addEventListener(away, () => blood.prally_let_go(game))
+
+  let last = performance.now(), ears = null
+  const frame = now => {
+    const took = now - last
+    last = now
+    blood.prally_frame(game, Math.min(took / 1000, 0.1))
+    paint()
+    if (!seen++) { wait.remove(); listen(blood, game, room, view).then(e => { ears = e }, e => console.warn('No sound:', e)) }
+    ears?.play()
+    if (blood.prally_choices(game) !== choices) kept.set(choices = blood.prally_choices(game))
+    // Six slow seconds in ten, and the picture gets a little coarser.
+    if (seen > 60 && took < 200) slow = Math.max(0, slow + (took > 21 ? 1 : -1.5))
+    if (slow > 90 && ease > 0.55) { ease *= 0.84; slow = 0; fit() }
+    const buzz = blood.prally_buzz(game)
+    if (buzz > 0.05) navigator.vibrate?.(Math.round(12 + buzz * 60))
+    requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+}
+start().catch(e => { console.error(e); fail('The game could not start: ' + e.message) })
+</script>
+</body>
+</html>

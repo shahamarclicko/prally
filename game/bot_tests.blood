@@ -1,0 +1,53 @@
+namespace prally
+
+/// A stand-in for a person: presses left or right, never both, and only changes its mind every so often.
+/// Returns the finishing place.
+fn thumbs(mut g: Game, react: f32, uses_turbo: bool, uses_brake: bool) -> u64 {
+    g.begin()
+    let held: f32 = 0.0
+    let brake = false
+    let wait: f32 = 0.0
+    while g.phase != .Finished && g.clock < 200.0 {
+        let c = g.cars[0]
+        wait -= TICK
+        if wait <= 0.0 {
+            wait = react
+            let n = g.track.nodes.len()
+            let reach = 2 + (c.speed() * 0.13).to_u64()
+            let aim = g.track.at(c.node + reach, g.track.nodes[(c.node + reach) % n].line)
+            let turn = tidy(std.f32.atan2(aim.0 - c.x, aim.1 - c.y) - c.angle)
+            held = if turn > 0.07 { 1.0 } else if turn < -0.07 { -1.0 } else { 0.0 }
+            brake = uses_brake && c.speed() > g.track.nodes[(c.node + 4) % n].speed * 1.12
+        }
+        let straight = std.f32.abs(g.track.nodes[(c.node + 6) % g.track.nodes.len()].bend) < 0.006
+        tick(mut g, Wish { steer: held, brake, turbo: uses_turbo && straight && held == 0.0, rocket: g.rng.next() < 0.002 })
+        age_puffs(mut g, TICK)
+    }
+    g.place(0)
+}
+
+/// The average place over some races.
+fn average(react: f32) -> f32 {
+    let g = Game.new()
+    let sum: u64 = 0
+    for _ in 0..8u64 { sum += thumbs(mut g, react, true, false) }
+    sum.to_f32() / 8.0
+}
+
+test "quick thumbs nearly always win" {
+    let quick = average(0.14)
+    let _ = dbg("average place: quick $quick")
+    assert quick < 1.9
+}
+
+test "a fair driver neither always wins nor always loses" {
+    let fair = average(0.21)
+    let _ = dbg("average place: fair $fair")
+    assert fair > 1.0 && fair < 2.8
+}
+
+test "slow thumbs do worse, but are not always last" {
+    let slow = average(0.26)
+    let _ = dbg("average place: slow $slow")
+    assert slow > 1.9 && slow < 4.0
+}

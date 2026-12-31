@@ -1,0 +1,101 @@
+/// Made by sound/pack.py. Do not edit.
+namespace prally
+
+/// Sounds are packed in blocks: one whole sample, then four bits for each of the others.
+pub const BLOCK_BYTES: u64 = 1024
+pub const BLOCK_SAMPLES: u64 = 2041
+pub const SAMPLE_RATE: f32 = 32000.0
+/// Bangs a second in the two engine loops at their own speed.
+pub const ENGINE_LOW: f32 = 88.0
+pub const ENGINE_HIGH: f32 = 128.0
+
+/// First block, how many samples, and whether it goes round and round.
+pub const SOUND_COUNT: u64 = 41
+pub const SOUNDS: [(u32, u32, bool); 41] = [
+    (0, 116159, false),
+    (57, 128959, false),
+    (121, 116159, false),
+    (178, 160000, true),
+    (257, 132992, false),
+    (323, 160000, true),
+    (402, 111360, false),
+    (457, 33455, true),
+    (474, 26000, true),
+    (487, 70400, true),
+    (522, 25600, false),
+    (535, 13120, false),
+    (542, 23857, false),
+    (554, 57600, true),
+    (583, 83200, true),
+    (624, 96000, false),
+    (672, 54400, false),
+    (699, 32000, false),
+    (715, 19840, false),
+    (725, 49344, false),
+    (750, 19200, false),
+    (760, 19200, false),
+    (770, 22400, false),
+    (781, 18694, false),
+    (791, 31386, false),
+    (807, 20670, false),
+    (818, 3200, false),
+    (820, 16000, false),
+    (828, 75200, false),
+    (865, 32768, false),
+    (882, 25307, false),
+    (895, 60800, false),
+    (925, 81068, false),
+    (965, 19840, false),
+    (975, 60772, false),
+    (1005, 156160, false),
+    (1082, 87682, false),
+    (1125, 288000, true),
+    (1267, 54400, false),
+    (1294, 76800, true),
+    (1332, 240000, true),
+]
+
+pub const S_MOO_A: u32 = 0
+pub const S_MOO_B: u32 = 1
+pub const S_MOO_C: u32 = 2
+pub const S_BELLS: u32 = 3
+pub const S_EAGLE: u32 = 4
+pub const S_CROWD: u32 = 5
+pub const S_CHEER: u32 = 6
+pub const S_ENGINE_LOW: u32 = 7
+pub const S_ENGINE_HIGH: u32 = 8
+pub const S_NITRO: u32 = 9
+pub const S_NITRO_ON: u32 = 10
+pub const S_NITRO_DRY: u32 = 11
+pub const S_BACKFIRE: u32 = 12
+pub const S_SKID: u32 = 13
+pub const S_ROUGH: u32 = 14
+pub const S_BOOM_BIG: u32 = 15
+pub const S_BOOM: u32 = 16
+pub const S_ROCKET: u32 = 17
+pub const S_MINE_DROP: u32 = 18
+pub const S_CRASH_BIG: u32 = 19
+pub const S_CRASH: u32 = 20
+pub const S_THUD: u32 = 21
+pub const S_RUSTLE: u32 = 22
+pub const S_CRATE: u32 = 23
+pub const S_REPAIR: u32 = 24
+pub const S_FILLED: u32 = 25
+pub const S_TAP: u32 = 26
+pub const S_BEEP: u32 = 27
+pub const S_GO: u32 = 28
+pub const S_HONK_A: u32 = 29
+pub const S_HONK_B: u32 = 30
+pub const S_LAP: u32 = 31
+pub const S_LAST_LAP: u32 = 32
+pub const S_WRONG: u32 = 33
+pub const S_BACK: u32 = 34
+pub const S_WIN: u32 = 35
+pub const S_LOSE: u32 = 36
+pub const S_COUNTRY: u32 = 37
+pub const S_SPLASH: u32 = 38
+pub const S_MUD: u32 = 39
+pub const S_RIVER: u32 = 40
+
+/// The tunes: first block and samples of the left side, then of the right. The race tune first, then the title tune.
+pub const TUNES: [(u32, u32); 4] = [(0, 1834030), (899, 1834030), (1798, 815945), (2198, 815945)]

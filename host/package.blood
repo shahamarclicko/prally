@@ -1,0 +1,7 @@
+/// `prallyhost`: the plain C functions each phone app calls. The only package that exports symbols.
+Package {
+    name: "prallyhost"
+    version: "0.1.0"
+    deps: [Dep { name: "prally" }]
+    ffi: Ffi { symbols: ["prally_*"] }
+}

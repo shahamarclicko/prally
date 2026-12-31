@@ -1,0 +1,378 @@
+/// The camera, and the thumbs. Both need to know the size of the screen.
+///
+/// The camera's one job is to keep the player's car easy to follow. It never turns with the steering wheel: it follows the
+/// road, a little ahead of the car, so the world only turns when the road does. The other view never turns at all.
+namespace prally
+
+/// Where the camera is and which way it looks, worked out once a frame.
+@derive(Copy)
+pub struct Lens {
+    cx: f32 = 0.0, cy: f32 = 0.0, cz: f32 = 30.0
+    /// Forward, right and up.
+    fx: f32 = 0.0, fy: f32 = 0.0, fz: f32 = -1.0
+    rx: f32 = 1.0, ry: f32 = 0.0
+    ux: f32 = 0.0, uy: f32 = 1.0, uz: f32 = 0.0
+    /// Half the width and height of the picture one metre away, and how far below its middle the car sits.
+    tx: f32 = 0.35, ty: f32 = 0.7, low: f32 = 0.0
+}
+
+pub struct View {
+    /// How far the camera's aim is from the car, and where the car was last time.
+    ox: f32
+    oy: f32
+    car_x: f32
+    car_y: f32
+    yaw: f32
+    turning: f32
+    /// Metres across the screen at the car.
+    wide: f32
+    /// 1 while the camera circles for show, 0 in the race.
+    show: f32
+    /// The view that always has north at the top.
+    fixed: bool
+    /// Screen size and safe margins, in points.
+    w: f32
+    h: f32
+    top: f32
+    foot: f32
+    kick: f32
+    time: f32
+    lens: Lens
+}
+
+pub fn View.new() -> View {
+    View { ox: 0.0, oy: 0.0, car_x: 0.0, car_y: 0.0, yaw: 0.0, turning: 0.0, wide: 23.0, show: 1.0, fixed: false, w: 390.0, h: 844.0, top: 47.0, foot: 34.0, kick: 0.0, time: 0.0, lens: Lens {} }
+}
+
+pub fn View.jump_to(mut v: View, c: Car) {
+    v.ox = 0.0
+    v.oy = 0.0
+    v.car_x = c.x
+    v.car_y = c.y
+    v.yaw = if v.fixed { 0.0 } else { c.angle }
+    v.turning = 0.0
+    v.wide = 20.0
+}
+
+/// Follows a car along the road.
+pub fn View.chase(mut v: View, t: Track, c: Car, parade: bool, dt: f32) {
+    v.time += dt
+    let n = t.nodes.len()
+    let speed = c.speed()
+    let quick = std.f32.clamp(speed / 43.0, 0.0, 1.25)
+    // The way the road goes over the next moment, averaged so that small kinks do not count.
+    let sx: f32 = 0.0
+    let sy: f32 = 0.0
+    let reach = 4 + (quick * 5.0).to_u64()
+    for k in 0..reach {
+        let q = t.nodes[(c.node + 1 + k) % n]
+        sx += q.tx
+        sy += q.ty
+    }
+    let road = if v.fixed { 0.0 } else { std.f32.atan2(sx, sy) }
+    // A heavy, well-damped turn: it eases in, eases out and never overshoots.
+    let stiff: f32 = 2.7
+    v.turning = std.f32.clamp(v.turning + (stiff * stiff * tidy(road - v.yaw) - 2.0 * stiff * v.turning) * dt, -1.7, 1.7)
+    v.yaw = tidy(v.yaw + v.turning * dt)
+
+    // When a car is put back on the road the camera glides over instead of jumping.
+    let jx = c.x - v.car_x
+    let jy = c.y - v.car_y
+    if std.f32.hypot(jx, jy) > 1.5 + speed * dt * 2.0 {
+        v.ox -= jx
+        v.oy -= jy
+    }
+    v.car_x = c.x
+    v.car_y = c.y
+    let want_x: f32 = 0.0
+    let want_y: f32 = 0.0
+    if v.fixed {
+        // Look where the car is going, as far as the narrow side of the screen allows.
+        let room = metres(v)
+        want_x = std.f32.clamp(c.vx * 0.42, room * -0.30, room * 0.30)
+        want_y = std.f32.clamp(c.vy * 0.42, room * -0.42, room * 0.50)
+    } else {
+        // Lean towards the middle of the road, so the road ahead stays in view.
+        let here = t.nodes[c.node]
+        let pull = std.f32.clamp(t.side(c.node, c.x, c.y) * -0.36, -2.6, 2.6)
+        want_x = here.ty * pull + std.f32.sin(v.yaw) * quick * 2.4
+        want_y = 0.0 - here.tx * pull + std.f32.cos(v.yaw) * quick * 2.4
+    }
+    let ease = 1.0 - fade(if v.fixed { 1.7 } else { 2.6 }, dt)
+    v.ox += (want_x - v.ox) * ease
+    v.oy += (want_y - v.oy) * ease
+    let want = (if v.fixed { 25.0 } else { 20.0 }) + quick * 4.4
+    v.wide += (want - v.wide) * (1.0 - fade(1.3, dt))
+    let show: f32 = if parade { 1.0 } else { 0.0 }
+    v.show += (show - v.show) * (1.0 - fade(if parade { 1.2 } else { 2.4 }, dt))
+    if !parade && v.show < 0.002 { v.show = 0.0 }
+}
+
+/// Points per 390-point-wide phone: keeps buttons thumb-sized on small and large screens.
+pub fn View.unit(v: View) -> f32 { std.f32.clamp(std.f32.min(v.w / 390.0, v.h / 720.0), 0.7, 1.7) }
+
+/// How much the lens takes in: sideways and up and down, one metre away.
+fn spread(v: View) -> (f32, f32) {
+    let high = std.f32.clamp(0.345 * v.h / v.w, 0.40, 0.78)
+    (high * v.w / v.h, high)
+}
+
+/// Metres across at the car. Wide screens show more to the sides rather than less ahead.
+fn metres(v: View) -> f32 { std.f32.max(v.wide, 1.5 * v.wide * v.w / v.h) }
+
+/// Puts the camera in place for this frame. `z` is how high the car is.
+pub fn View.aim(mut v: View, z: f32) {
+    let s = v.show * v.show * (3.0 - 2.0 * v.show)
+    let t = spread(v)
+    let far = std.f32.lerp(metres(v) / (2.0 * t.0), std.f32.max(12.5, 8.6 / t.0), s)
+    let down = std.f32.lerp(if v.fixed { 1.30 } else { 1.13 }, 0.80, s)
+    let yaw = v.yaw + s * (0.62 + 0.42 * std.f32.sin(v.time * 0.23))
+    let shake = v.kick * v.kick * 0.55
+    let ax = v.car_x + v.ox + shake * std.f32.sin(v.time * 71.0)
+    let ay = v.car_y + v.oy + shake * std.f32.cos(v.time * 57.0)
+    let sy = std.f32.sin(yaw)
+    let cy = std.f32.cos(yaw)
+    let sd = std.f32.sin(down)
+    let cd = std.f32.cos(down)
+    v.lens = Lens {
+        cx: ax - sy * cd * far
+        cy: ay - cy * cd * far
+        cz: z + 0.7 + sd * far
+        fx: sy * cd
+        fy: cy * cd
+        fz: 0.0 - sd
+        rx: cy
+        ry: 0.0 - sy
+        ux: sy * sd
+        uy: cy * sd
+        uz: cd
+        tx: t.0
+        ty: t.1
+        low: std.f32.lerp(if v.fixed { -0.04 } else { -0.20 }, -0.12, s)
+    }
+}
+
+const CLOSEST: f32 = 4.0
+const FURTHEST: f32 = 260.0
+
+/// World to screen, as the four columns of a matrix.
+pub fn Lens.matrix(l: Lens) -> [f32; 16] {
+    let a = (FURTHEST + CLOSEST) / (FURTHEST - CLOSEST)
+    let b = -2.0 * FURTHEST * CLOSEST / (FURTHEST - CLOSEST)
+    let cr = l.cx * l.rx + l.cy * l.ry
+    let cu = l.cx * l.ux + l.cy * l.uy + l.cz * l.uz
+    let cf = l.cx * l.fx + l.cy * l.fy + l.cz * l.fz
+    [
+        l.rx / l.tx, l.ux / l.ty + l.low * l.fx, a * l.fx, l.fx
+        l.ry / l.tx, l.uy / l.ty + l.low * l.fy, a * l.fy, l.fy
+        0.0, l.uz / l.ty + l.low * l.fz, a * l.fz, l.fz
+        0.0 - cr / l.tx, 0.0 - cu / l.ty - l.low * cf, b - a * cf, 0.0 - cf
+    ]
+}
+
+/// Whether anything within `r` metres of a point could be in the picture.
+pub fn Lens.sees(l: Lens, x: f32, y: f32, z: f32, r: f32) -> bool {
+    let dx = x - l.cx
+    let dy = y - l.cy
+    let dz = z - l.cz
+    let deep = dx * l.fx + dy * l.fy + dz * l.fz
+    if deep < 0.0 - r { return false }
+    let side = dx * l.rx + dy * l.ry
+    if std.f32.abs(side) > l.tx * deep + r * std.f32.sqrt(1.0 + l.tx * l.tx) { return false }
+    let up = dx * l.ux + dy * l.uy + dz * l.uz
+    let slack = r * std.f32.sqrt(1.0 + l.ty * l.ty * 1.6)
+    up < l.ty * (1.0 - l.low) * deep + slack && up > 0.0 - l.ty * (1.0 + l.low) * deep - slack
+}
+
+/// Where a world point lands on the glass, in points.
+pub fn View.on_glass(v: View, x: f32, y: f32, z: f32) -> (f32, f32) {
+    let l = v.lens
+    let dx = x - l.cx
+    let dy = y - l.cy
+    let dz = z - l.cz
+    let deep = std.f32.max(dx * l.fx + dy * l.fy + dz * l.fz, 0.1)
+    let sx = (dx * l.rx + dy * l.ry) / (deep * l.tx)
+    let sy = (dx * l.ux + dy * l.uy + dz * l.uz) / (deep * l.ty) + l.low
+    ((sx + 1.0) * 0.5 * v.w, (1.0 - sy) * 0.5 * v.h)
+}
+
+@derive(Copy, Eq)
+pub enum Button { Left, Right, Brake, Rocket, Mine, Turbo, Pause, Camera }
+
+/// A button's middle and radius in points.
+pub fn View.button(v: View, b: Button) -> (f32, f32, f32) {
+    let u = v.unit()
+    let y = v.h - v.foot
+    match b {
+        .Left => (54.0 * u, y - 62.0 * u, 41.0 * u)
+        .Right => (146.0 * u, y - 62.0 * u, 41.0 * u)
+        .Brake => (100.0 * u, y - 130.0 * u, 25.0 * u)
+        .Rocket => (v.w - 56.0 * u, y - 74.0 * u, 41.0 * u)
+        .Mine => (v.w - 134.0 * u, y - 42.0 * u, 29.0 * u)
+        .Turbo => (v.w - 46.0 * u, y - 158.0 * u, 30.0 * u)
+        .Pause => (v.w * 0.5, v.top + 72.0 * u, 14.0 * u)
+        .Camera => (v.w * 0.5, y - 58.0 * u, 26.0 * u)
+    }
+}
+
+/// Where the big yellow button is: the middle, which music and sound stand on either side of.
+pub fn Game.pill_at(g: Game) -> (f32, f32) { (g.view.w * 0.5, if g.paused { g.view.h * 0.5 } else { g.view.h - g.view.foot - 124.0 * g.view.unit() }) }
+
+/// The switch for music (-1) or sound effects (1): its middle and radius.
+pub fn Game.switch_at(g: Game, side: f32) -> (f32, f32, f32) {
+    let p = g.pill_at()
+    let u = g.view.unit()
+    (p.0 + side * 140.0 * u, p.1, 22.0 * u)
+}
+
+@derive(Copy)
+priv struct Touch { id: u32, x: f32, y: f32, button: Option<Button> }
+
+/// Fingers on the glass, and keys when there is a keyboard.
+pub struct Pad {
+    touches: Vec<Touch>
+    keys: u32
+    rocket: bool
+    mine: bool
+    start: bool
+    pause: bool
+    camera: bool
+    music: bool
+    sound: bool
+}
+
+pub fn Pad.new() -> Pad { Pad { touches: [], keys: 0, rocket: false, mine: false, start: false, pause: false, camera: false, music: false, sound: false } }
+
+fn hit(v: View, x: f32, y: f32) -> Option<Button> {
+    // The steering pair owns the whole lower left, split down the middle, so a thumb can slide between them.
+    let u = v.unit()
+    let brake = v.button(.Brake)
+    if std.f32.hypot(x - brake.0, y - brake.1) < brake.2 * 1.25 { return .Some(.Brake) }
+    if x < 206.0 * u && y > v.h - v.foot - 124.0 * u { return .Some(if x < 104.0 * u { .Left } else { .Right }) }
+    let best: Option<Button> = .None
+    let near: f32 = 1.35
+    // A small button in a quiet corner gets a generous target.
+    let stop = v.button(.Pause)
+    if std.f32.hypot(x - stop.0, y - stop.1) < 26.0 * u { return .Some(.Pause) }
+    let round: [Button; 3] = [.Rocket, .Mine, .Turbo]
+    for b in round {
+        let p = v.button(b)
+        let d = std.f32.hypot(x - p.0, y - p.1) / p.2
+        if d < near {
+            near = d
+            best = .Some(b)
+        }
+    }
+    best
+}
+
+/// `phase` is 0 when a finger lands, 1 when it moves and 2 when it lifts.
+pub fn Game.touch(mut g: Game, id: u32, phase: u32, x: f32, y: f32) {
+    let spot: Option<u64> = .None
+    for i in 0..g.pad.touches.len() {
+        if g.pad.touches[i].id == id { spot = .Some(i) }
+    }
+    if phase == 2 {
+        if spot is .Some(i) {
+            let last = g.pad.touches.len() - 1
+            g.pad.touches[i] = g.pad.touches[last]
+            g.pad.touches.truncate(last)
+        }
+        return
+    }
+    // These switches only show on the title and while the race is frozen.
+    if phase == 0 && (g.phase == .Title || g.paused) {
+        for side in [-1.0f32, 1.0] {
+            let q = g.switch_at(side)
+            if std.f32.hypot(x - q.0, y - q.1) < q.2 * 1.25 {
+                if side < 0.0 { g.pad.music = true } else { g.pad.sound = true }
+                return
+            }
+        }
+        let p = g.view.button(.Camera)
+        if std.f32.abs(x - p.0) < 120.0 * g.view.unit() && std.f32.abs(y - p.1) < p.2 * 1.2 {
+            g.pad.camera = true
+            return
+        }
+    }
+    let button = hit(g.view, x, y)
+    if spot is .Some(i) {
+        g.pad.touches[i] = Touch { id, x, y, button }
+        return
+    }
+    if phase != 0 || g.pad.touches.len() >= 10 { return }
+    g.pad.start = true
+    if button is .Some(b) {
+        if b == .Rocket { g.pad.rocket = true }
+        if b == .Mine { g.pad.mine = true }
+        if b == .Pause { g.pad.pause = true }
+    }
+    g.pad.touches.push(Touch { id, x, y, button })
+}
+
+/// Keys, for playing on a computer: 0 left, 1 right, 2 brake, 3 rocket, 4 mine, 5 turbo, 6 start, 7 camera, 8 pause,
+/// 9 music, 10 sound.
+pub fn Game.key(mut g: Game, key: u32, down: bool) {
+    if key > 10 { return }
+    let bit: u32 = 1 << key
+    let was = g.pad.keys & bit != 0
+    if down { g.pad.keys |= bit } else { g.pad.keys &= ~bit }
+    if down && !was {
+        if key == 3 { g.pad.rocket = true }
+        if key == 4 { g.pad.mine = true }
+        if key == 6 { g.pad.start = true }
+        if key == 7 { g.pad.camera = true }
+        if key == 8 { if g.paused { g.pad.start = true } else { g.pad.pause = true } }
+        if key == 9 { g.pad.music = true }
+        if key == 10 { g.pad.sound = true }
+    }
+}
+
+/// Lets go of everything and freezes a running race, for when the app loses the screen.
+pub fn Game.let_go(mut g: Game) {
+    g.pad = Pad.new()
+    if g.phase == .Racing || g.phase == .Countdown { g.paused = true }
+}
+
+pub fn Pad.held(p: Pad, b: Button) -> bool {
+    for t in p.touches {
+        if t.button is .Some(on) && on == b { return true }
+    }
+    let bit: u32 = match b {
+        .Left => 1
+        .Right => 2
+        .Brake => 4
+        .Rocket => 8
+        .Mine => 16
+        .Turbo => 32
+        .Pause | .Camera => 0
+    }
+    p.keys & bit != 0
+}
+
+/// What the player wants now. Rocket and mine presses are used up by reading them.
+fn Pad.read(mut p: Pad, phase: Phase) -> Wish {
+    let left = p.held(.Left)
+    let right = p.held(.Right)
+    let steer: f32 = if left == right { 0.0 } else if left { -1.0 } else { 1.0 }
+    let live = phase == .Racing
+    let wish = Wish { steer, brake: p.held(.Brake) || (left && right), turbo: p.held(.Turbo), rocket: p.rocket && live, mine: p.mine && live }
+    p.rocket = false
+    p.mine = false
+    wish
+}
+
+fn Pad.take_start(mut p: Pad) -> bool {
+    let was = p.start
+    p.start = false
+    was
+}
+
+/// The host calls this when the screen changes size. All values are in points.
+pub fn Game.resize(mut g: Game, w: f32, h: f32, top: f32, foot: f32) {
+    if w < 1.0 || h < 1.0 { return }
+    g.view.w = w
+    g.view.h = h
+    g.view.top = top
+    g.view.foot = foot
+}

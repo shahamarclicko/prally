@@ -1,0 +1,104 @@
+/// How a car sits on its wheels: it follows the ground, leans out of corners, squats when it speeds up and hops when hit.
+/// None of this changes how it steers. Only a car that flies is out of the mud and the water.
+namespace prally
+
+/// Sizes of the car model, in metres. They match art/car.py.
+pub const CAR_SIZE: f32 = 1.29
+const FRONT: f32 = 1.651
+const REAR: f32 = -1.638
+const TREAD: f32 = 1.032
+pub const WHEEL: f32 = 0.432
+
+@derive(Copy)
+pub struct Pose {
+    /// Height, and the slope under the wheels.
+    z: f32 = 0.0
+    pitch: f32 = 0.0
+    roll: f32 = 0.0
+    /// How far the body tips on its springs.
+    squat: f32 = 0.0
+    lean: f32 = 0.0
+    /// How far the wheels have turned, and how fast the car went last time.
+    turned: f32 = 0.0
+    last: f32 = 0.0
+    /// Seconds since the car was thrown in the air, or a large number.
+    thrown: f32 = 9.0
+    /// Over a crest: metres off the ground, how fast it rises, how long it has flown, and how high the road was last time.
+    air: f32 = 0.0
+    rise: f32 = 0.0
+    flown: f32 = 0.0
+    base: f32 = 0.0
+}
+
+/// The height of the ground under a point of the car, `a` metres ahead of its middle and `r` to the right.
+fn under(t: Track, c: Car, a: f32, r: f32) -> f32 { t.floor(c.x + c.fx() * a + c.fy() * r, c.y + c.fy() * a - c.fx() * r) }
+
+/// How high the road itself lies under a car, without its ruts.
+pub fn Track.crest(t: Track, node: u64, x: f32, y: f32) -> f32 {
+    if t.over_bridge(x, y) is .Some(p) { return deck(p.0) }
+    let n = t.nodes.len()
+    let q = t.nodes[node]
+    let k = std.f32.clamp(((x - q.x) * q.tx + (y - q.y) * q.ty) / 4.0, -1.0, 1.0)
+    let i = if k < 0.0 { node + n - 1 } else { node }
+    curve(t.nodes[(i + n - 1) % n].z, t.nodes[i % n].z, t.nodes[(i + 1) % n].z, t.nodes[(i + 2) % n].z, if k < 0.0 { 1.0 + k } else { k }) + 0.09
+}
+
+/// Down again after a jump.
+fn touch_down(mut g: Game, i: u64, hard: f32) {
+    let c = g.cars[i]
+    for _ in 0..10u64 {
+        let sx = g.wild.between(-5.0, 5.0)
+        let sy = g.wild.between(-5.0, 5.0)
+        let life = g.wild.between(0.35, 0.7)
+        puff(mut g, Puff { x: c.x + sx * 0.3, y: c.y + sy * 0.3, vx: c.vx * 0.35 + sx, vy: c.vy * 0.35 + sy, age: 0.0, life, size: 0.6, grow: 3.0, kind: .Dust })
+    }
+    cue_at(mut g, S_THUD, c.x, c.y, 14.0, std.f32.clamp(hard / 6.0, 0.35, 1.0), 0.92)
+    if i == 0 {
+        g.shake = std.f32.min(1.0, g.shake + std.f32.clamp(hard * 0.06, 0.1, 0.45))
+        g.buzz = std.f32.max(g.buzz, 0.4)
+    }
+}
+
+fn settle(mut g: Game, dt: f32) {
+    if dt <= 0.0 { return }
+    for i in 0..g.cars.len() {
+        let c = g.cars[i]
+        let p = g.poses[i]
+        let lf = under(g.track, c, FRONT, 0.0 - TREAD)
+        let rf = under(g.track, c, FRONT, TREAD)
+        let lr = under(g.track, c, REAR, 0.0 - TREAD)
+        let rr = under(g.track, c, REAR, TREAD)
+        let quick = 1.0 - fade(if p.air > 0.05 { 3.0 } else { 16.0 }, dt)
+        p.z += ((lf + rf + lr + rr) * 0.25 - p.z) * (1.0 - fade(16.0, dt))
+        p.pitch += (std.f32.atan2(lf + rf - lr - rr, 2.0 * (FRONT - REAR)) - p.pitch) * quick
+        p.roll += (std.f32.atan2(lf + lr - rf - rr, 4.0 * TREAD) - p.roll) * quick
+        let ahead = c.ahead()
+        let push = std.f32.clamp((ahead - p.last) / dt, -34.0, 30.0)
+        p.last = ahead
+        let soft = 1.0 - fade(7.0, dt)
+        p.squat += (push * 0.0024 - p.squat) * soft
+        p.lean += (std.f32.clamp(c.spin * ahead * -0.0026, -0.11, 0.11) - p.lean) * soft
+        p.turned = std.f32.rem_euclid(p.turned + ahead * dt / WHEEL, std.f32.TAU)
+        p.thrown = if c.wrecked > 2.1 && p.thrown > 1.0 { 0.0 } else { p.thrown + dt }
+        // Over a crest the road can fall away faster than a car does. Then it flies.
+        let base = g.track.crest(c.node, c.x, c.y)
+        let climb = p.rise + (std.f32.clamp((base - p.base) / dt, -14.0, 14.0) - p.rise) * (1.0 - fade(18.0, dt))
+        if std.f32.abs(base - p.base) > 2.0 || c.wrecked > 0.0 {
+            p.air = 0.0
+            p.rise = 0.0
+            p.flown = 0.0
+        } else if p.air > 0.0 || climb < p.rise - 9.8 * dt {
+            p.rise -= 9.8 * dt
+            p.air += p.base + p.rise * dt - base
+            p.flown += dt
+            if p.air <= 0.0 {
+                if p.flown > 0.22 { touch_down(mut g, i, std.f32.abs(climb - p.rise)) }
+                p.air = 0.0
+                p.flown = 0.0
+                p.rise = climb
+            }
+        } else { p.rise = climb }
+        p.base = base
+        g.poses[i] = p
+    }
+}

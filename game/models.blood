@@ -1,0 +1,277 @@
+/// Made by art/pack.py from the models in art/props.py. Do not edit.
+namespace prally
+
+pub const MESH_COUNT: u64 = 88
+
+/// First index, how many, how to paint it, and whether it casts a shadow.
+pub const MESHES: [(u32, u32, u32, bool); 88] = [
+    (0, 21747, 5, true),
+    (21747, 1512, 5, true),
+    (23259, 108, 3, true),
+    (23367, 108, 3, true),
+    (23475, 108, 3, true),
+    (23583, 108, 3, true),
+    (23691, 1116, 3, true),
+    (24807, 408, 3, true),
+    (25215, 3492, 3, true),
+    (28707, 6468, 3, true),
+    (35175, 660, 3, true),
+    (35835, 168, 3, true),
+    (36003, 180, 3, true),
+    (36183, 180, 3, true),
+    (36363, 180, 3, true),
+    (36543, 180, 3, true),
+    (36723, 1692, 3, true),
+    (38415, 1692, 3, true),
+    (40107, 702, 3, true),
+    (40809, 318, 3, true),
+    (41127, 7128, 3, true),
+    (48255, 84, 3, true),
+    (48339, 108, 3, true),
+    (48447, 2640, 3, true),
+    (51087, 240, 3, true),
+    (51327, 7056, 3, true),
+    (58383, 5184, 4, true),
+    (63567, 960, 3, true),
+    (64527, 3096, 3, true),
+    (67623, 450, 3, true),
+    (68073, 2277, 3, true),
+    (70350, 2280, 3, true),
+    (72630, 2445, 3, true),
+    (75075, 1635, 3, true),
+    (76710, 4140, 3, true),
+    (80850, 2130, 3, true),
+    (82980, 1140, 3, true),
+    (84120, 1428, 6, true),
+    (85548, 1140, 3, true),
+    (86688, 1428, 6, true),
+    (88116, 1140, 3, true),
+    (89256, 1260, 6, true),
+    (90516, 594, 3, true),
+    (91110, 1002, 6, true),
+    (92112, 504, 3, true),
+    (92616, 858, 6, true),
+    (93474, 594, 3, true),
+    (94068, 1032, 6, true),
+    (95100, 3060, 3, true),
+    (98160, 510, 6, true),
+    (98670, 336, 3, true),
+    (99006, 2304, 6, true),
+    (101310, 180, 6, true),
+    (101490, 144, 6, true),
+    (101634, 36, 6, true),
+    (101670, 36, 6, true),
+    (101706, 42, 6, true),
+    (101748, 360, 6, false),
+    (102108, 336, 6, false),
+    (102444, 24, 6, false),
+    (102468, 24, 6, false),
+    (102492, 24, 6, false),
+    (102516, 6, 6, false),
+    (102522, 960, 4, true),
+    (103482, 960, 4, true),
+    (104442, 240, 4, true),
+    (104682, 6750, 4, true),
+    (111432, 6750, 4, true),
+    (118182, 5700, 3, true),
+    (123882, 5400, 3, true),
+    (129282, 6000, 3, true),
+    (135282, 3597, 3, true),
+    (138879, 3597, 3, true),
+    (142476, 3597, 3, true),
+    (146073, 3597, 3, true),
+    (149670, 3597, 3, true),
+    (153267, 3597, 3, true),
+    (156864, 3597, 3, true),
+    (160461, 3597, 3, true),
+    (164058, 3597, 3, true),
+    (167655, 3597, 3, true),
+    (171252, 3597, 3, true),
+    (174849, 3597, 3, true),
+    (178446, 3597, 3, true),
+    (182043, 3597, 3, true),
+    (185640, 3597, 3, true),
+    (189237, 3597, 3, true),
+    (192834, 336, 4, true),
+]
+
+/// How far each reaches from its middle and how high it is, in metres.
+pub const MESH_SIZE: [(f32, f32); 88] = [
+    (2.96, 2.30),
+    (0.44, 0.43),
+    (1.36, 1.70),
+    (1.36, 1.70),
+    (1.36, 1.70),
+    (1.36, 1.70),
+    (1.13, 0.62),
+    (1.14, 0.40),
+    (10.18, 8.56),
+    (18.56, 7.06),
+    (9.66, 5.90),
+    (2.36, 5.20),
+    (2.92, 1.56),
+    (2.92, 1.56),
+    (2.92, 1.56),
+    (2.92, 1.56),
+    (4.37, 4.28),
+    (4.37, 4.35),
+    (1.81, 4.00),
+    (2.15, 1.35),
+    (2.60, 0.88),
+    (0.09, 1.15),
+    (1.03, 0.96),
+    (3.63, 1.56),
+    (2.07, 1.22),
+    (17.92, 4.27),
+    (17.87, 0.52),
+    (5.11, 6.93),
+    (4.70, 4.64),
+    (0.62, 0.00),
+    (3.62, 8.42),
+    (4.82, 4.81),
+    (2.06, 7.44),
+    (4.19, 1.19),
+    (2.08, 2.09),
+    (1.95, 5.68),
+    (1.97, 6.67),
+    (5.36, 9.04),
+    (2.86, 7.88),
+    (6.57, 10.16),
+    (1.15, 5.64),
+    (4.66, 8.07),
+    (2.02, 4.46),
+    (5.05, 7.67),
+    (1.75, 5.73),
+    (4.45, 8.80),
+    (2.53, 4.50),
+    (5.33, 6.76),
+    (3.08, 6.38),
+    (3.87, 7.46),
+    (0.71, 2.31),
+    (3.21, 3.77),
+    (2.04, 1.40),
+    (1.64, 1.39),
+    (1.18, 0.73),
+    (1.10, 0.67),
+    (1.35, 1.32),
+    (3.16, 0.88),
+    (2.97, 1.24),
+    (0.78, 0.74),
+    (0.75, 0.71),
+    (0.73, 0.69),
+    (1.41, 0.00),
+    (1.67, 1.42),
+    (2.77, 2.54),
+    (1.02, 0.60),
+    (12.02, 6.36),
+    (9.96, 8.06),
+    (1.29, 1.93),
+    (1.26, 1.73),
+    (1.30, 1.75),
+    (0.87, 0.60),
+    (0.87, 0.67),
+    (0.92, 0.67),
+    (0.99, 0.60),
+    (1.07, 0.47),
+    (1.12, 0.29),
+    (1.15, 0.11),
+    (1.14, 0.12),
+    (1.11, 0.13),
+    (1.07, 0.13),
+    (1.06, 0.14),
+    (1.05, 0.13),
+    (1.03, 0.17),
+    (0.98, 0.31),
+    (0.92, 0.40),
+    (0.88, 0.46),
+    (2.32, 0.54),
+]
+
+pub const M_CAR: u64 = 0
+pub const M_WHEEL: u64 = 1
+pub const M_CRATE_0: u64 = 2
+pub const M_CRATE_1: u64 = 3
+pub const M_CRATE_2: u64 = 4
+pub const M_CRATE_3: u64 = 5
+pub const M_MINE: u64 = 6
+pub const M_ROCKET: u64 = 7
+pub const M_GATE: u64 = 8
+pub const M_BRIDGE: u64 = 9
+pub const M_BUNTING: u64 = 10
+pub const M_FLAG: u64 = 11
+pub const M_BOARD_1: u64 = 12
+pub const M_BOARD_2: u64 = 13
+pub const M_BOARD_3: u64 = 14
+pub const M_BOARD_4: u64 = 15
+pub const M_HUT_TIN: u64 = 16
+pub const M_HUT_THATCH: u64 = 17
+pub const M_HAYSTACK: u64 = 18
+pub const M_FENCE: u64 = 19
+pub const M_TYRES: u64 = 20
+pub const M_POST: u64 = 21
+pub const M_BALE: u64 = 22
+pub const M_BOAT: u64 = 23
+pub const M_RAIL: u64 = 24
+pub const M_ARCH: u64 = 25
+pub const M_PIERS: u64 = 26
+pub const M_WHEEL_FRAME: u64 = 27
+pub const M_WHEEL_ROTOR: u64 = 28
+pub const M_WHEEL_CABIN: u64 = 29
+pub const M_MILL_TOWER: u64 = 30
+pub const M_MILL_SAILS: u64 = 31
+pub const M_PUMP_TOWER: u64 = 32
+pub const M_PUMP_HEAD: u64 = 33
+pub const M_PUMP_FAN: u64 = 34
+pub const M_TUBE: u64 = 35
+pub const M_PALM_A_WOOD: u64 = 36
+pub const M_PALM_A_LEAF: u64 = 37
+pub const M_PALM_B_WOOD: u64 = 38
+pub const M_PALM_B_LEAF: u64 = 39
+pub const M_PALM_C_WOOD: u64 = 40
+pub const M_PALM_C_LEAF: u64 = 41
+pub const M_TREE_A_WOOD: u64 = 42
+pub const M_TREE_A_LEAF: u64 = 43
+pub const M_TREE_B_WOOD: u64 = 44
+pub const M_TREE_B_LEAF: u64 = 45
+pub const M_FLAME_WOOD: u64 = 46
+pub const M_FLAME_LEAF: u64 = 47
+pub const M_BAMBOO_WOOD: u64 = 48
+pub const M_BAMBOO_LEAF: u64 = 49
+pub const M_BANANA_WOOD: u64 = 50
+pub const M_BANANA_LEAF: u64 = 51
+pub const M_BUSH_A: u64 = 52
+pub const M_BUSH_B: u64 = 53
+pub const M_TUFT_A: u64 = 54
+pub const M_TUFT_B: u64 = 55
+pub const M_REEDS: u64 = 56
+pub const M_RICE: u64 = 57
+pub const M_MUSTARD: u64 = 58
+pub const M_DAISY: u64 = 59
+pub const M_MARIGOLD: u64 = 60
+pub const M_PINK: u64 = 61
+pub const M_LILY: u64 = 62
+pub const M_ROCK_A: u64 = 63
+pub const M_ROCK_B: u64 = 64
+pub const M_ROCK_C: u64 = 65
+pub const M_CLIFF_A: u64 = 66
+pub const M_CLIFF_B: u64 = 67
+pub const M_COW_A: u64 = 68
+pub const M_COW_B: u64 = 69
+pub const M_COW_C: u64 = 70
+pub const M_EAGLE_0: u64 = 71
+pub const M_EAGLE_1: u64 = 72
+pub const M_EAGLE_2: u64 = 73
+pub const M_EAGLE_3: u64 = 74
+pub const M_EAGLE_4: u64 = 75
+pub const M_EAGLE_5: u64 = 76
+pub const M_EAGLE_6: u64 = 77
+pub const M_EAGLE_7: u64 = 78
+pub const M_EAGLE_8: u64 = 79
+pub const M_EAGLE_9: u64 = 80
+pub const M_EAGLE_10: u64 = 81
+pub const M_EAGLE_11: u64 = 82
+pub const M_EAGLE_12: u64 = 83
+pub const M_EAGLE_13: u64 = 84
+pub const M_EAGLE_14: u64 = 85
+pub const M_EAGLE_15: u64 = 86
+pub const M_BANK: u64 = 87

@@ -1,0 +1,111 @@
+/// The tall things beside the road that never stand still: a Ferris wheel, windmills, wind pumps and dancing tube men.
+/// And boats that drift down the river. No car can reach any of them.
+namespace prally
+
+@derive(Copy, Eq)
+pub enum RideKind { Wheel, Mill, Pump, Dancer, Boat }
+
+@derive(Copy)
+pub struct Ride {
+    kind: RideKind
+    x: f32
+    y: f32
+    z: f32
+    /// Which way it looks, clockwise from north.
+    turn: f32
+    size: f32
+    tint: u32
+    /// From 0 to 1, so that no two move together.
+    phase: f32
+}
+
+/// Sizes of the models, in metres. They match art/fair.py.
+const WHEEL_HUB: f32 = 6.146
+const WHEEL_RIM: f32 = 4.52
+const CABINS: u64 = 12
+const PAINTS: [u32; 3] = [0xe8291c, 0xf8c412, 0x2088e8]
+const MILL_HUB: (f32, f32, f32) = (2.726, 0.015, 6.679)
+const PUMP_HUB: (f32, f32) = (0.764, 7.921)
+
+/// How high it is and how far it reaches sideways.
+pub fn Ride.extent(r: Ride) -> (f32, f32) {
+    let e: (f32, f32) = match r.kind { .Wheel => (11.8, 5.6), .Mill => (11.6, 6.0), .Pump => (10.1, 4.4), .Dancer => (5.8, 4.0), .Boat => (1.6, 3.8) }
+    (e.0 * r.size, e.1 * r.size)
+}
+
+fn Stage.painted(mut s: Stage, mesh: u64, t: Thing, rgb: u32) {
+    let q = t
+    q.tint = ink(rgb, 1.0)
+    s.put(mesh, q)
+}
+
+/// Draws one of them as it is at this moment.
+fn show(mut g: Game, r: Ride) {
+    let t = g.view.time + r.phase * 40.0
+    let at = standing(r.x, r.y, r.z, r.turn, r.size)
+    match r.kind {
+        .Wheel => {
+            g.stage.put(M_WHEEL_FRAME, at)
+            let spin = std.f32.rem_euclid(t * 0.42, std.f32.TAU)
+            g.stage.put(M_WHEEL_ROTOR, at.part(0.0, 0.0, WHEEL_HUB, 0.0, spin))
+            for k in 0..CABINS {
+                let a = spin + k.to_f32() * std.f32.TAU / CABINS.to_f32()
+                // Cabins hang straight down and swing a little.
+                let cabin = at.part(0.0, WHEEL_RIM * std.f32.sin(a), WHEEL_HUB + WHEEL_RIM * std.f32.cos(a), 0.0, 0.09 * std.f32.sin(t * 1.7 + k.to_f32() * 1.3))
+                g.stage.painted(M_WHEEL_CABIN, cabin, PAINTS[k % 3])
+            }
+        }
+        .Mill => {
+            g.stage.put(M_MILL_TOWER, at)
+            // The wind comes in gusts.
+            g.stage.put(M_MILL_SAILS, at.part(MILL_HUB.0, MILL_HUB.1, MILL_HUB.2, 0.0, std.f32.rem_euclid(t * 0.95 + 0.5 * std.f32.sin(t * 0.31), std.f32.TAU)))
+        }
+        .Pump => {
+            g.stage.put(M_PUMP_TOWER, at)
+            let w = 0.42 * std.f32.sin(t * 0.33) + 0.14 * std.f32.sin(t * 0.87)
+            let head = at.part(PUMP_HUB.0 * std.f32.cos(w), 0.0 - PUMP_HUB.0 * std.f32.sin(w), PUMP_HUB.1, w, 0.0)
+            g.stage.put(M_PUMP_HEAD, head)
+            g.stage.put(M_PUMP_FAN, head.part(0.0, 0.0, 0.0, 0.0, std.f32.rem_euclid(t * 3.1 + 1.2 * std.f32.sin(t * 0.33), std.f32.TAU)))
+        }
+        .Dancer => {
+            // The painter bends it: see `dance` in shaders/thing.vert.glsl.
+            at.p = -100.0 - r.phase
+            g.stage.painted(M_TUBE, at, r.tint)
+        }
+        .Boat => {
+            g.stage.put(M_BOAT, leaning(r.x, r.y, r.z + 0.05 * std.f32.sin(t * 1.3), r.turn + 0.05 * std.f32.sin(t * 0.5), 0.02 * std.f32.sin(t * 0.9), 0.05 * std.f32.sin(t * 1.1)))
+        }
+    }
+}
+
+/// A boat that drifts down the middle of the river. One keeps to the stretch above the crossing, two to the stretch below
+/// it, and each starts again far out of sight: no boat ever gets in the way of a car.
+fn Track.adrift(t: Track, time: f32, k: u64) -> Ride {
+    let ford = t.river.ford.to_f32() * 2.0
+    let from = if k == 0 { 0.0 } else { ford + 40.0 }
+    let to = if k == 0 { ford - 40.0 } else { (t.river.mids.len() - 2).to_f32() * 2.0 }
+    let start = if k == 0 { t.river.bridge.to_f32() * 2.0 - 32.0 } else { 20.0 + (k - 1).to_f32() * (to - from) * 0.5 }
+    let far = from + std.f32.rem_euclid(time * 1.15 + start, to - from)
+    let i = (far * 0.5).to_u64()
+    let f = far * 0.5 - i.to_f32()
+    let a = t.river.mids[i]
+    let b = t.river.mids[i + 1]
+    let side = 1.4 * std.f32.sin(far * 0.05 + k.to_f32())
+    Ride { kind: .Boat, x: std.f32.lerp(a.x, b.x, f) + a.fy * side, y: std.f32.lerp(a.y, b.y, f) - a.fx * side, z: RIVER_Z - 0.16, turn: std.f32.atan2(std.f32.lerp(a.fx, b.fx, f), std.f32.lerp(a.fy, b.fy, f)), size: 1.0, tint: 0xffffff, phase: k.to_f32() * 0.31 }
+}
+
+fn fair(mut g: Game) {
+    let l = g.view.lens
+    let me = g.cars[0]
+    let all: Vec<Ride> = []
+    for r in g.track.rides { all.push(r) }
+    for k in 0..3u64 { all.push(g.track.adrift(g.view.time, k)) }
+    for r in all {
+        if std.f32.hypot(r.x - me.x, r.y - me.y) > FAR_OFF { continue }
+        let e = r.extent()
+        let half = e.0 * 0.5
+        // Its shadow can be in the picture before it is.
+        if !l.sees(r.x - SUN_X / SUN_Z * half, r.y - SUN_Y / SUN_Z * half, r.z + half * 0.6, e.1 + half * 1.2) { continue }
+        show(mut g, r)
+    }
+}

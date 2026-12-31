@@ -1,0 +1,867 @@
+/// What stands beside the road, stretch by stretch. Each stretch has one idea and one or two landmarks: a village fair with
+/// a big wheel, the pass above a lake, bamboo, rice fields, the bridge, the mustard hill with its windmills, boulders and
+/// ponds, the river crossing, and meadows with cows along the bank.
+namespace prally
+
+/// Something a car can hit, as a circle. Soft things only slow it down. `shade` and `dark` say how far around it the
+/// ground is darkened, and how much. A `wall` only stops cars that come from the road, so nobody gets trapped behind it.
+@derive(Copy)
+pub struct Prop { x: f32, y: f32, r: f32, soft: bool = false, wall: bool = false, shade: f32 = 0.0, dark: f32 = 0.0 }
+
+/// Fields and ponds. `w` and `h` are half sizes, `z` is how high the water stands.
+@derive(Copy)
+pub struct Patch { x: f32, y: f32, w: f32, h: f32, turn: f32, kind: PatchKind, z: f32 }
+
+@derive(Copy, Eq)
+pub enum PatchKind { Paddy, Pond }
+
+/// One model in the landscape, and its leaves if it has any.
+@derive(Copy)
+pub struct Decor { mesh: u64, leaf: u64, at: Thing, x: f32, y: f32, z: f32, reach: f32, high: f32 }
+
+/// A meadow for cows beside the road: between two nodes, on one side (1 right, -1 left), and from `near` to `far` metres
+/// from the middle of the road. A fence that no car can pass stands in front of it.
+@derive(Copy)
+pub struct Meadow { from: u64, to: u64, side: f32, near: f32, far: f32, cows: u64 }
+
+pub const NO_LEAF: u64 = 9999
+
+@derive(Copy, Eq)
+enum Zone { Village, Cliffs, Grove, Paddies, River, Mustard, Rocks, Meadows }
+
+fn Track.zone(t: Track, node: u64) -> Zone {
+    if node < t.knots[2] || node >= t.knots[30] - 1 { .Village }
+    else if node < t.knots[5] + 2 { .Cliffs }
+    else if node < t.knots[8] + 4 { .Grove }
+    else if node < t.knots[11] - 3 { .Paddies }
+    else if node < t.knots[13] + 2 { .River }
+    else if node < t.knots[20] { .Mustard }
+    else if node < t.knots[24] + 4 { .Rocks }
+    else { .Meadows }
+}
+
+/// Places already spoken for, as circles.
+struct Plot { taken: Vec<(f32, f32, f32)> }
+
+fn Plot.free(p: Plot, x: f32, y: f32, r: f32) -> bool {
+    for q in p.taken {
+        let room = q.2 + r
+        if std.f32.abs(q.0 - x) < room && std.f32.hypot(q.0 - x, q.1 - y) < room { return false }
+    }
+    true
+}
+
+fn set(mut t: Track, mesh: u64, leaf: u64, x: f32, y: f32, turn: f32, size: f32, tint: u32) {
+    let z = t.ground(x, y)
+    let at = standing(x, y, z, turn, size)
+    at.tint = ink(tint, 1.0)
+    let big = MESH_SIZE[mesh]
+    if leaf != NO_LEAF { big = (std.f32.max(big.0, MESH_SIZE[leaf].0), std.f32.max(big.1, MESH_SIZE[leaf].1)) }
+    t.decor.push(Decor { mesh, leaf, at, x, y, z, reach: big.0 * size, high: big.1 * size })
+}
+
+/// Solid circles in a row through a model's middle, along its own left and right.
+fn row(mut t: Track, x: f32, y: f32, turn: f32, half: f32, many: u64, r: f32, wall: bool, shade: f32, dark: f32) {
+    for i in 0..many {
+        let k: f32 = if many < 2 { 0.0 } else { half * (2.0 * i.to_f32() / (many - 1).to_f32() - 1.0) }
+        t.props.push(Prop { x: x + std.f32.cos(turn) * k, y: y - std.f32.sin(turn) * k, r, wall, shade, dark })
+    }
+}
+
+/// The direction away from the road at a node, on the right (1) or the left (-1). Models face the other way.
+fn outward(n: Node, side: f32) -> f32 { std.f32.atan2(n.ty * side, 0.0 - n.tx * side) }
+
+const GREENS: [u32; 6] = [0xffffff, 0xf2f6dc, 0xdff0d6, 0xfff2cf, 0xd2e2c8, 0xeef5e6]
+
+fn palm(mut t: Track, mut rng: Rng, x: f32, y: f32) {
+    let pick = rng.next()
+    let m: (u64, u64) = if pick < 0.4 { (M_PALM_A_WOOD, M_PALM_A_LEAF) } else if pick < 0.7 { (M_PALM_B_WOOD, M_PALM_B_LEAF) } else { (M_PALM_C_WOOD, M_PALM_C_LEAF) }
+    let tint = GREENS[rng.below(6)]
+    set(mut t, m.0, m.1, x, y, rng.between(0.0, std.f32.TAU), rng.between(0.86, 1.08), tint)
+    t.props.push(Prop { x, y, r: 0.4, shade: 3.2, dark: 0.34 })
+}
+
+fn tree(mut t: Track, mut rng: Rng, x: f32, y: f32, flowers: f32) {
+    let pick = rng.next()
+    let m: (u64, u64) = if pick < flowers { (M_FLAME_WOOD, M_FLAME_LEAF) } else if pick < flowers + (1.0 - flowers) * 0.55 { (M_TREE_A_WOOD, M_TREE_A_LEAF) } else { (M_TREE_B_WOOD, M_TREE_B_LEAF) }
+    let size = rng.between(0.78, 1.08)
+    let tint = GREENS[rng.below(6)]
+    set(mut t, m.0, m.1, x, y, rng.between(0.0, std.f32.TAU), size, tint)
+    t.props.push(Prop { x, y, r: 0.5, shade: 5.4 * size, dark: 0.55 })
+}
+
+fn bamboo(mut t: Track, mut rng: Rng, x: f32, y: f32) {
+    let size = rng.between(0.8, 1.1)
+    set(mut t, M_BAMBOO_WOOD, M_BAMBOO_LEAF, x, y, rng.between(0.0, std.f32.TAU), size, GREENS[rng.below(4)])
+    t.props.push(Prop { x, y, r: 1.0, soft: true, shade: 4.2 * size, dark: 0.55 })
+}
+
+fn banana(mut t: Track, mut rng: Rng, x: f32, y: f32) {
+    set(mut t, M_BANANA_WOOD, M_BANANA_LEAF, x, y, rng.between(0.0, std.f32.TAU), rng.between(0.85, 1.15), GREENS[rng.below(4)])
+    t.props.push(Prop { x, y, r: 1.0, soft: true, shade: 2.6, dark: 0.45 })
+}
+
+fn bush(mut t: Track, mut rng: Rng, x: f32, y: f32) {
+    let size = rng.between(0.75, 1.25)
+    let mesh = if rng.next() < 0.6 { M_BUSH_A } else { M_BUSH_B }
+    set(mut t, mesh, NO_LEAF, x, y, rng.between(0.0, std.f32.TAU), size, GREENS[rng.below(6)])
+    t.props.push(Prop { x, y, r: 1.05 * size, soft: true, shade: 2.1 * size, dark: 0.55 })
+}
+
+fn rock(mut t: Track, mut rng: Rng, x: f32, y: f32, big: f32) {
+    let pick = rng.next()
+    let turn = rng.between(0.0, std.f32.TAU)
+    let grey: u32 = blend(0xb9ada0, 0xf4ece0, rng.next())
+    if pick < big {
+        let size = rng.between(0.7, 1.05)
+        set(mut t, M_ROCK_B, NO_LEAF, x, y, turn, size, grey)
+        t.props.push(Prop { x, y, r: 2.0 * size, shade: 3.6 * size, dark: 0.6 })
+    } else if pick < big + 0.4 {
+        let size = rng.between(0.7, 1.1)
+        set(mut t, M_ROCK_A, NO_LEAF, x, y, turn, size, grey)
+        t.props.push(Prop { x, y, r: 1.3 * size, shade: 2.5 * size, dark: 0.6 })
+    } else {
+        let size = rng.between(0.7, 1.3)
+        set(mut t, M_ROCK_C, NO_LEAF, x, y, turn, size, grey)
+        t.props.push(Prop { x, y, r: 0.62 * size, soft: true, shade: 1.3 * size, dark: 0.55 })
+    }
+}
+
+fn cliff(mut t: Track, mut rng: Rng, x: f32, y: f32, turn: f32) {
+    let first = rng.next() < 0.6
+    let size = rng.between(0.92, 1.12)
+    set(mut t, if first { M_CLIFF_A } else { M_CLIFF_B }, NO_LEAF, x, y, turn, size, blend(0xc9bba8, 0xf1e6d6, rng.next()))
+    row(mut t, x + std.f32.sin(turn) * 0.9, y + std.f32.cos(turn) * 0.9, turn, if first { 5.4 } else { 4.2 }, 5, 1.6, true, 4.0, 0.45)
+}
+
+fn hut(mut t: Track, mut rng: Rng, mut plot: Plot, x: f32, y: f32, turn: f32) {
+    let tin = rng.next() < 0.5
+    set(mut t, if tin { M_HUT_TIN } else { M_HUT_THATCH }, NO_LEAF, x, y, turn, 1.0, 0xffffff)
+    row(mut t, x, y, turn, 1.5, 2, 2.3, false, 5.0, 0.45)
+    plot.taken.push((x, y, 4.6))
+}
+
+fn board(mut t: Track, mut plot: Plot, node: u64, side: f32, which: u64) {
+    // Facing the driver and turned a little towards the road, so the camera can read it.
+    let n = t.nodes[node]
+    let p = t.at(node, side)
+    let turn = std.f32.atan2(n.tx, n.ty) + (if side > 0.0 { 0.16 } else { 0.0 - 0.16 })
+    set(mut t, M_BOARD_1 + which % 4, NO_LEAF, p.0, p.1, turn, 1.0, 0xffffff)
+    row(mut t, p.0, p.1, turn, 1.8, 3, 0.85, true, 1.8, 0.4)
+    plot.taken.push((p.0, p.1, 3.2))
+}
+
+/// One piece of fence, barrier or tyre wall from a to b, following the slope, with solid circles along it.
+fn piece(mut t: Track, mesh: u64, a: (f32, f32), b: (f32, f32), side: f32) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let len = std.f32.hypot(dx, dy)
+    let x = (a.0 + b.0) * 0.5
+    let y = (a.1 + b.1) * 0.5
+    let za = t.ground(a.0, a.1)
+    let zb = t.ground(b.0, b.1)
+    let z = (za + zb) * 0.5
+    // The model's right runs against the road on the right side, and along it on the left.
+    let at = standing(x, y, z, std.f32.atan2(dy * side, 0.0 - dx * side), 1.0)
+    let k = len / 4.0
+    at.ax *= k
+    at.ay *= k
+    at.az = (za - zb) / len * side * k
+    t.decor.push(Decor { mesh, leaf: NO_LEAF, at, x, y, z, reach: 2.2 * k + 0.4, high: 1.5 })
+    let many = std.f32.ceil(len / 1.35).to_u64()
+    let r: f32 = if mesh == M_TYRES { 0.68 } else { 0.42 }
+    for i in 0..many {
+        let f = (i.to_f32() + 0.5) / many.to_f32()
+        t.props.push(Prop { x: std.f32.lerp(a.0, b.0, f), y: std.f32.lerp(a.1, b.1, f), r, wall: true, shade: if mesh == M_TYRES { 1.4 } else { 0.0 }, dark: 0.45 })
+    }
+}
+
+/// Four-metre pieces along a line of points.
+fn string(mut t: Track, mesh: u64, pts: Vec<(f32, f32)>, side: f32) {
+    let total: f32 = 0.0
+    for k in 1..pts.len() { total += std.f32.hypot(pts[k].0 - pts[k - 1].0, pts[k].1 - pts[k - 1].1) }
+    let many = std.num.max(std.f32.round(total / 4.0).to_u64(), 1)
+    let step = total / many.to_f32()
+    let last = pts[0]
+    let walked: f32 = 0.0
+    let next = step
+    for k in 1..pts.len() {
+        let len = std.f32.hypot(pts[k].0 - pts[k - 1].0, pts[k].1 - pts[k - 1].1)
+        while next <= walked + len + 0.01 {
+            let f = std.f32.min((next - walked) / len, 1.0)
+            let p = (std.f32.lerp(pts[k - 1].0, pts[k].0, f), std.f32.lerp(pts[k - 1].1, pts[k].1, f))
+            piece(mut t, mesh, last, p, side)
+            last = p
+            next += step
+        }
+        walked += len
+    }
+}
+
+/// How much further out the last pieces of a barrier stand, so that a car on the grass is led back to the road.
+const WING: [f32; 5] = [0.0, 0.5, 1.7, 3.6, 5.6]
+
+/// A fence, barrier or tyre wall along the road, `off` metres from its middle, from one node to another. No car ever gets
+/// past it: the pieces stop them, and `edge` has the last word.
+fn barrier(mut t: Track, mesh: u64, from: u64, to: u64, side: f32, off: f32, wings: bool) {
+    let n = t.nodes.len()
+    let many = (to + n - from) % n
+    let wing: u64 = if wings { 4 } else { 0 }
+    let pts: Vec<(f32, f32)> = []
+    for k in 0..(many + wing * 2 + 1) {
+        let i = (from + n - wing + k) % n
+        let past = if k < wing { wing - k } else if k > wing + many { k - wing - many } else { 0 }
+        let at = off + WING[past]
+        pts.push(t.at(i, side * at))
+        let stop = at - 0.45 - BODY_ROUND
+        if side < 0.0 { t.edge[i].0 = std.f32.min(t.edge[i].0, stop) } else { t.edge[i].1 = std.f32.min(t.edge[i].1, stop) }
+    }
+    string(mut t, mesh, pts, side)
+}
+
+/// Lays a field or a pond if there is room for it well clear of the road.
+fn patch(mut t: Track, mut plot: Plot, x: f32, y: f32, w: f32, h: f32, turn: f32, kind: PatchKind) -> bool {
+    let s = std.f32.sin(turn)
+    let c = std.f32.cos(turn)
+    if !plot.free(x, y, std.f32.min(w, h) * 1.05) { return false }
+    let low = t.ground(x, y)
+    for i in 0..16u64 {
+        let a = i.to_f32() * std.f32.TAU / 16.0
+        // Points round a square or an oval.
+        let q: f32 = if kind == .Pond { 1.1 } else { 1.0 / std.f32.max(std.f32.abs(std.f32.sin(a)), std.f32.abs(std.f32.cos(a))) }
+        let u = std.f32.sin(a) * q * w
+        let v = std.f32.cos(a) * q * h
+        let px = x + u * c + v * s
+        let py = y - u * s + v * c
+        if px < LAND_X + 6.0 || px > LAND_X + LAND_W - 6.0 || py < LAND_Y + 6.0 || py > LAND_Y + LAND_H - 6.0 { return false }
+        if t.away(px, py) < 11.6 || t.river.away(px, py) < 26.0 { return false }
+        low = std.f32.min(low, t.ground(px, py))
+    }
+    let z = low - (if kind == .Pond { 0.55 } else { 0.05 })
+    t.patches.push(Patch { x, y, w, h, turn, kind, z })
+    // Keep trees out: a few circles that cover the shape.
+    let longest = std.f32.max(w, h)
+    let round = std.f32.min(w, h)
+    let many = (longest / round * 2.0).to_u64() + 1
+    for i in 0..many {
+        let k = (longest - round) * (if many < 2 { 0.0 } else { 2.0 * i.to_f32() / (many - 1).to_f32() - 1.0 })
+        let along: (f32, f32) = if w > h { (c, 0.0 - s) } else { (s, c) }
+        plot.taken.push((x + along.0 * k, y + along.1 * k, round * 1.18 + 0.6))
+    }
+    true
+}
+
+fn water(mut t: Track, mut rng: Rng) {
+    for k in 0..t.patches.len() {
+        let p = t.patches[k]
+        let s = std.f32.sin(p.turn)
+        let c = std.f32.cos(p.turn)
+        if p.kind == .Paddy {
+            // An earth bank all round, from pieces about four metres long.
+            for edge in 0..4u64 {
+                let wide = edge % 2 == 0
+                let half: f32 = if wide { p.w + 0.9 } else { p.h + 0.9 }
+                let off: f32 = (if wide { p.h + 0.9 } else { p.w + 0.9 }) * (if edge < 2 { 1.0 } else { -1.0 })
+                let many = std.f32.round(half / 2.0).to_u64()
+                for i in 0..many {
+                    let k = half * ((2.0 * i.to_f32() + 1.0) / many.to_f32() - 1.0)
+                    let u: f32 = if wide { k } else { off }
+                    let v: f32 = if wide { off } else { k }
+                    let at = standing(p.x + u * c + v * s, p.y - u * s + v * c, p.z - 0.02, p.turn + (if wide { 0.0 } else { std.f32.PI * 0.5 }), 1.0)
+                    let fit = half / many.to_f32() / 2.0
+                    at.ax *= fit
+                    at.ay *= fit
+                    at.tint = ink(0xc69b6c, 1.0)
+                    t.decor.push(Decor { mesh: M_BANK, leaf: NO_LEAF, at, x: at.px, y: at.py, z: p.z, reach: 2.6, high: 0.6 })
+                }
+            }
+            // Rice in rows, every field at its own height and shade.
+            let tall = rng.between(0.8, 1.2)
+            let tint = blend(0xffffff, 0xe6d98a, rng.next() * 0.8)
+            let nx = (p.w / 2.0).to_u64()
+            let ny = (p.h / 2.0).to_u64()
+            for i in 0..nx {
+                for j in 0..ny {
+                    // Pieces are four metres square, stretched a little to fill the field.
+                    let kx = p.w * 0.5 / nx.to_f32()
+                    let ky = p.h * 0.5 / ny.to_f32()
+                    let u = (i.to_f32() - (nx - 1).to_f32() * 0.5) * 4.0 * kx
+                    let v = (j.to_f32() - (ny - 1).to_f32() * 0.5) * 4.0 * ky
+                    let at = standing(p.x + u * c + v * s, p.y - u * s + v * c, p.z, p.turn, 1.0)
+                    at.ax *= kx
+                    at.ay *= kx
+                    at.bx *= ky
+                    at.by *= ky
+                    at.cz = tall
+                    at.tint = ink(tint, 1.0)
+                    t.decor.push(Decor { mesh: M_RICE, leaf: NO_LEAF, at, x: at.px, y: at.py, z: p.z, reach: 3.0, high: 1.0 })
+                }
+            }
+        } else {
+            for _ in 0..(p.w * 2.4).to_u64() {
+                let a = rng.between(0.0, std.f32.TAU)
+                let q = rng.between(0.88, 1.12)
+                let u = std.f32.sin(a) * q * p.w
+                let v = std.f32.cos(a) * q * p.h
+                let x = p.x + u * c + v * s
+                let y = p.y - u * s + v * c
+                let deep = p.z - t.ground(x, y)
+                if deep < 0.9 && deep > 0.0 - 0.7 { set(mut t, M_REEDS, NO_LEAF, x, y, rng.between(0.0, 6.0), rng.between(0.8, 1.25), GREENS[rng.below(4)]) }
+            }
+        }
+    }
+}
+
+/// The ground a model stands on, as a tilt: used for flat things such as flower beds that follow a slope.
+fn lying(t: Track, x: f32, y: f32, turn: f32, wide: f32, long: f32) -> Thing {
+    let at = standing(x, y, t.ground(x, y), turn, 1.0)
+    let s = std.f32.sin(turn)
+    let c = std.f32.cos(turn)
+    at.az = (t.ground(x + c * 1.6, y - s * 1.6) - t.ground(x - c * 1.6, y + s * 1.6)) / 3.2 * wide
+    at.bz = (t.ground(x + s * 1.6, y + c * 1.6) - t.ground(x - s * 1.6, y - c * 1.6)) / 3.2 * long
+    at.ax *= wide
+    at.ay *= wide
+    at.bx *= long
+    at.by *= long
+    at
+}
+
+/// Node `past` a point of `CONTROL`.
+fn Track.knot(t: Track, k: u64, past: i64) -> u64 {
+    let n = t.nodes.len().to_i64()
+    ((t.knots[k].to_i64() + past + n) % n).to_u64()
+}
+
+/// Where the big signs stand: point of the lap, nodes past it, how far right of the middle, and which sign.
+const BOARDS: [(u64, i64, f32, u64); 10] = [
+    (0, 7, 11.9, 0), (0, 13, -11.9, 1), (1, 0, 11.9, 2), (1, 12, -11.9, 3), (5, 5, -12.4, 3), (9, 1, 12.4, 1)
+    (13, 6, 11.6, 2), (19, 3, -12.0, 0), (24, 2, -12.0, 1), (31, 2, -11.9, 3),
+]
+
+const FLAGS: [u32; 5] = [0xe0392b, 0xf2b21c, 0x1f8f86, 0x2f62c9, 0xf3ead6]
+const CLOTH: [u32; 6] = [0xff6a1f, 0x24a7e8, 0xf6c21a, 0xe8408a, 0x37b24a, 0x8a4fe0]
+
+fn ride(mut t: Track, mut plot: Plot, kind: RideKind, node: u64, side: f32, face: f32, size: f32, tint: u32) {
+    let p = t.at(node, side)
+    let q = t.nodes[node]
+    // `face` turns it away from looking straight at the oncoming driver. A tube man looks along its own north, the others east.
+    let turn = std.f32.atan2(q.tx, q.ty) + std.f32.PI * (if kind == .Dancer { 1.0 } else { 0.5 }) + face
+    let z = t.ground(p.0, p.1)
+    t.rides.push(Ride { kind, x: p.0, y: p.1, z, turn, size, tint, phase: std.f32.fract(node.to_f32() * 0.37 + side * 0.011) })
+    let base: (f32, f32) = match kind { .Wheel => (6.4, 3.2), .Mill => (3.4, 5.6), .Pump => (2.4, 2.4), .Dancer => (1.3, 1.6), .Boat => (0.0, 0.0) }
+    t.props.push(Prop { x: p.0, y: p.1, r: if kind == .Mill { 2.6 * size } else { 0.8 }, wall: true, shade: base.1 * size, dark: 0.45 })
+    plot.taken.push((p.0, p.1, base.0 * size))
+}
+
+/// The village fair at the start line.
+fn village(mut t: Track, mut rng: Rng, mut plot: Plot) {
+    let n = t.nodes.len()
+    let from = t.knot(30, -1)
+    let to = t.knots[2]
+    let start = t.nodes[0]
+    set(mut t, M_GATE, NO_LEAF, start.x, start.y, std.f32.atan2(start.tx, start.ty), 1.0, 0xffffff)
+    for s in [-9.3f32, 9.3] {
+        let p = t.at(0, s)
+        t.props.push(Prop { x: p.0, y: p.1, r: 0.95, wall: true, shade: 1.8, dark: 0.4 })
+    }
+    for k in [9u64, 18, 27, n - 11] {
+        let q = t.nodes[k]
+        set(mut t, M_BUNTING, NO_LEAF, q.x, q.y, std.f32.atan2(q.tx, q.ty), 1.0, 0xffffff)
+        for s in [-9.5f32, 9.5] {
+            let p = t.at(k, s)
+            t.props.push(Prop { x: p.0, y: p.1, r: 0.25 })
+        }
+    }
+    barrier(mut t, M_FENCE, from, to, 1.0, 10.4, true)
+    // On the left the river's own barrier ends where the fence begins.
+    barrier(mut t, M_FENCE, t.knot(30, 5), to, -1.0, 10.4, false)
+    ride(mut t, mut plot, .Pump, 29, 13.4, 0.6, 1.0, 0xffffff)
+    for k in 0..6u64 {
+        let spot: (u64, f32) = [(1u64, -13.0f32), (1, 13.0), (n - 3, -13.0), (n - 3, 13.0), (13, 13.0), (21, 13.0)][k]
+        ride(mut t, mut plot, .Dancer, spot.0, spot.1, 0.0, 1.0, CLOTH[k])
+    }
+    let i = from
+    while i != to {
+        let q = t.nodes[i]
+        for side in [-1.0f32, 1.0] {
+            if i % 4 == 2 {
+                let p = t.at(i, side * 9.7)
+                set(mut t, M_FLAG, NO_LEAF, p.0, p.1, 1.2, 1.0, FLAGS[(i / 4) % 5])
+            }
+            if side < 0.0 && i >= from && i < t.knot(30, 6) { continue }
+            // A bed of marigolds behind the fence.
+            for k in 0..3u64 {
+                let p = t.at(i, side * rng.between(11.1, 11.6))
+                let x = p.0 + q.tx * (k.to_f32() - 1.0) * 1.35
+                let y = p.1 + q.ty * (k.to_f32() - 1.0) * 1.35
+                if plot.free(x, y, 0.4) { set(mut t, M_MARIGOLD, NO_LEAF, x, y, rng.between(0.0, 6.0), rng.between(0.8, 1.05), 0xffffff) }
+            }
+            if i % 5 == 1 {
+                let p = t.at(i, side * rng.between(18.5, 21.0))
+                let twist = rng.between(-0.2, 0.2)
+                if plot.free(p.0, p.1, 4.2) && t.river.away(p.0, p.1) > 18.0 { hut(mut t, mut rng, mut plot, p.0, p.1, outward(q, side) + twist) }
+            }
+        }
+        i = (i + 1) % n
+    }
+}
+
+/// The bridge, and the barriers that lead up to it.
+fn crossing(mut t: Track, mut plot: Plot) {
+    let b = CONTROL[AT_BRIDGE]
+    let east = std.f32.PI * 0.5
+    for mesh in [M_ARCH, M_PIERS] {
+        let at = standing(b.0, b.1, b.2, east, 1.0)
+        at.tint = ink(if mesh == M_ARCH { 0xd23a22 } else { 0xe0d6c8 }, 1.0)
+        t.decor.push(Decor { mesh, leaf: NO_LEAF, at, x: b.0, y: b.1, z: b.2, reach: 18.2, high: 4.3 })
+    }
+    let mid = t.knots[AT_BRIDGE]
+    for side in [-1.0f32, 1.0] {
+        // Along the ramp, closing in on the bridge.
+        for end in [-1i64, 1] {
+            let pts: Vec<(f32, f32)> = []
+            for k in 0..8u64 {
+                let i = t.knot(AT_BRIDGE, if end < 0 { k.to_i64() - 11 } else { k.to_i64() + 4 })
+                let near = if end < 0 { 7 - k } else { k }
+                let off = 7.75 + [0.0f32, 0.35, 0.85, 1.3, 1.6, 2.0, 2.5, 3.0][near]
+                pts.push(t.at(i, side * off))
+                let stop = off - 0.45 - BODY_ROUND
+                if side < 0.0 { t.edge[i].0 = stop } else { t.edge[i].1 = stop }
+            }
+            string(mut t, M_RAIL, pts, side)
+            let p = t.at(t.knot(AT_BRIDGE, end * 5), side * 10.3)
+            set(mut t, M_FLAG, NO_LEAF, p.0, p.1, 1.2, 1.15, if side > 0.0 { 0xe0392b } else { 0xf2b21c })
+        }
+        for k in 0..9u64 {
+            let i = mid - 4 + k
+            if side < 0.0 { t.edge[i].0 = std.f32.min(t.edge[i].0, 5.6) } else { t.edge[i].1 = std.f32.min(t.edge[i].1, 5.6) }
+        }
+        for k in 0..24u64 { t.props.push(Prop { x: b.0 + (k.to_f32() - 11.5) * 1.33, y: b.1 - side * 7.45, r: 0.42, wall: true }) }
+    }
+    for k in 0..16u64 { plot.taken.push((b.0 + (k.to_f32() - 7.5) * 4.0, b.1, 10.5)) }
+}
+
+/// Where the road goes through the river: posts show the way.
+fn ford(mut t: Track, mut plot: Plot) {
+    for side in [-1.0f32, 1.0] {
+        for k in -9..10i64 {
+            let i = t.knot(AT_FORD, k)
+            let far = std.num.max(k, 0 - k)
+            let off = 8.1 + (if far > 4 { (far - 4).to_f32() * 0.62 } else { 0.0 })
+            let p = t.at(i, side * off)
+            let stop = off - 0.35 - BODY_ROUND
+            if side < 0.0 { t.edge[i].0 = std.f32.min(t.edge[i].0, stop) } else { t.edge[i].1 = std.f32.min(t.edge[i].1, stop) }
+            if far <= 3 {
+                set(mut t, M_POST, NO_LEAF, p.0, p.1, 0.0, 1.15, 0xffffff)
+                t.props.push(Prop { x: p.0, y: p.1, r: 0.32, wall: true })
+            }
+        }
+        for end in [-1i64, 1] {
+            let row: Vec<(f32, f32)> = []
+            for j in 0..7i64 {
+                let k = if end < 0 { j - 9 } else { j + 3 }
+                let far = std.num.max(k, 0 - k)
+                row.push(t.at(t.knot(AT_FORD, k), side * (8.1 + (if far > 4 { (far - 4).to_f32() * 0.62 } else { 0.0 }))))
+            }
+            string(mut t, M_RAIL, row, side)
+        }
+    }
+    for k in -5..6i64 {
+        let q = t.at(t.knot(AT_FORD, k), 0.0)
+        plot.taken.push((q.0, q.1, 13.0))
+    }
+}
+
+/// A meadow with a fence all round, a haystack in one corner and room for a few cows.
+fn meadow(mut t: Track, mut plot: Plot, from: u64, to: u64, side: f32, cows: u64) {
+    barrier(mut t, M_FENCE, from, to, side, 10.0, true)
+    let back: f32 = 21.0
+    let far: Vec<(f32, f32)> = []
+    let i = from
+    while i <= to {
+        far.push(t.at(i, side * back))
+        i += 1
+    }
+    string(mut t, M_FENCE, far, side)
+    for end in [from, to] { string(mut t, M_FENCE, [t.at(end, side * 10.2), t.at(end, side * 13.8), t.at(end, side * 17.4), t.at(end, side * back)], 1.0) }
+    // The last few metres are for the hay, so no cow ever walks into it.
+    t.meadows.push(Meadow { from, to: to - 2, side, near: 12.4, far: back - 2.2, cows })
+    for k in 0..2u64 {
+        let off = side * (if k == 0 { back - 2.7 } else { back - 6.4 })
+        let a = t.at(to - 1, off)
+        let b = t.at(to, off)
+        set(mut t, if k == 0 { M_HAYSTACK } else { M_BALE }, NO_LEAF, (a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, 0.6, 1.0, 0xffffff)
+    }
+    i = from
+    while i <= to {
+        for off in [11.5f32, 15.0, 18.5] {
+            let p = t.at(i, side * off)
+            plot.taken.push((p.0, p.1, 3.4))
+        }
+        i += 1
+    }
+}
+
+/// A field of mustard along the road, from `near` metres outwards, following the slope of the hill.
+fn mustard(mut t: Track, mut rng: Rng, mut plot: Plot, from: u64, to: u64, side: f32, near: f32, rows: u64) {
+    let i = from
+    while i <= to {
+        let q = t.nodes[i]
+        for r in 0..rows {
+            let off = near + r.to_f32() * 3.7
+            let p = t.at(i, side * off)
+            // The outside of a bend is longer than the road, the inside shorter.
+            let fit = 1.0 + off * q.bend * (0.0 - side)
+            if fit < 0.45 || t.away(p.0, p.1) < off - 0.8 || !plot.free(p.0, p.1, 1.2) || t.river.away(p.0, p.1) < 20.0 { continue }
+            let at = lying(t, p.0, p.1, outward(q, side), fit * 1.04, 0.92)
+            at.tint = ink([0xf0e2bcu32, 0xe6d4a4, 0xeee6b0, 0xdccf9c][rng.below(4)], 1.0)
+            t.decor.push(Decor { mesh: M_MUSTARD, leaf: NO_LEAF, at, x: p.0, y: p.1, z: at.pz, reach: 3.2 * std.f32.max(fit, 1.0), high: 1.1 })
+            if r < 2 { t.props.push(Prop { x: p.0, y: p.1, r: 1.0, soft: true }) }
+        }
+        i += 1
+    }
+    i = from
+    while i <= to {
+        for r in 0..rows {
+            let p = t.at(i, side * (near + r.to_f32() * 3.7))
+            plot.taken.push((p.0, p.1, 2.3))
+        }
+        i += 1
+    }
+}
+
+/// Barriers wherever the land falls away beside the road.
+fn rails(mut t: Track) {
+    let n = t.nodes.len()
+    for side in [-1.0f32, 1.0] {
+        let steep: Vec<bool> = []
+        for i in 0..n {
+            let p = t.at(i, side * 14.0)
+            let free = (if side < 0.0 { t.edge[i].0 } else { t.edge[i].1 }) >= LIMIT
+            steep.push(free && t.nodes[i].z - t.ground(p.0, p.1) > 1.35)
+        }
+        let i: u64 = 0
+        while i < n {
+            if !steep[i] {
+                i += 1
+                continue
+            }
+            // Short gaps are closed.
+            let last = i
+            let k = i
+            while k < n && k < last + 11 {
+                if steep[k] { last = k }
+                k += 1
+            }
+            if last - i >= 3 { barrier(mut t, M_RAIL, i, last, side, 8.9, true) }
+            i = last + 1
+        }
+    }
+}
+
+/// How far a car can really get, once everything stands: no node lets it out much further than its neighbours do, so a
+/// car sliding along is led in, never moved with a jerk.
+fn settle_edges(mut t: Track) {
+    let n = t.nodes.len()
+    for _ in 0..2u64 {
+        for k in 0..n {
+            let a = t.edge[(k + n - 1) % n]
+            t.edge[k].0 = std.f32.min(t.edge[k].0, a.0 + 1.8)
+            t.edge[k].1 = std.f32.min(t.edge[k].1, a.1 + 1.8)
+        }
+        for j in 0..n {
+            let k = n - 1 - j
+            let a = t.edge[(k + 1) % n]
+            t.edge[k].0 = std.f32.min(t.edge[k].0, a.0 + 1.8)
+            t.edge[k].1 = std.f32.min(t.edge[k].1, a.1 + 1.8)
+        }
+    }
+}
+
+/// Whether tall things would spoil the view here: beyond a barrier with a drop, or in front of the river.
+fn Track.view(t: Track, i: u64, side: f32) -> bool {
+    let e = t.edge[i]
+    let p = t.at(i, side * 15.0)
+    (if side < 0.0 { e.0 } else { e.1 }) < 8.0 && t.nodes[i].z - t.ground(p.0, p.1) > 1.2
+}
+
+/// Everything placed on purpose.
+fn landmarks(mut t: Track, mut rng: Rng, mut plot: Plot) {
+    let n = t.nodes.len()
+    village(mut t, mut rng, mut plot)
+    crossing(mut t, mut plot)
+    ford(mut t, mut plot)
+    // Beside the river on the way home.
+    barrier(mut t, M_RAIL, t.knot(28, 1), t.knot(30, 5), -1.0, 9.2, false)
+    meadow(mut t, mut plot, t.knot(7, -9), t.knot(7, -1), -1.0, 3)
+    meadow(mut t, mut plot, t.knot(29, -3), t.knot(29, 7), 1.0, 4)
+
+    // The footbridge in the bamboo.
+    let at = t.knot(7, 5)
+    let b = t.nodes[at]
+    set(mut t, M_BRIDGE, NO_LEAF, b.x, b.y, std.f32.atan2(b.tx, b.ty), 1.0, 0xffffff)
+    let last = t.decor.len() - 1
+    t.decor[last].at.pz = b.z
+    for s in [-11.5f32, -9.0, 9.0, 11.5] {
+        let p = t.at(at, s)
+        t.props.push(Prop { x: p.0 + b.tx * 1.9, y: p.1 + b.ty * 1.9, r: 0.45 })
+        t.props.push(Prop { x: p.0 - b.tx * 1.9, y: p.1 - b.ty * 1.9, r: 0.45 })
+    }
+    for k in 0..12u64 {
+        let p = t.at(at, 9.0 + k.to_f32())
+        let q = t.at(at, 0.0 - 9.0 - k.to_f32())
+        plot.taken.push((p.0, p.1, 2.0))
+        plot.taken.push((q.0, q.1, 2.0))
+    }
+
+    // A small fair among the rocks: the big wheel, straight ahead as the road comes down to it, and two dancers.
+    let fair = t.knot(22, -1)
+    ride(mut t, mut plot, .Wheel, fair, 16.6, 0.15, 1.0, 0xffffff)
+    ride(mut t, mut plot, .Dancer, fair + 5, 13.0, 0.0, 1.0, CLOTH[3])
+    ride(mut t, mut plot, .Dancer, fair - 5, 13.0, 0.0, 1.0, CLOTH[4])
+    barrier(mut t, M_FENCE, fair - 7, fair + 7, 1.0, 10.2, true)
+    for k in (fair - 9)..(fair + 8) {
+        for off in [12.5f32, 17.0, 21.0] {
+            let p = t.at(k, off)
+            plot.taken.push((p.0, p.1, 2.4))
+        }
+    }
+
+    // Tall things that turn.
+    ride(mut t, mut plot, .Pump, t.knot(9, 6), 13.6, 0.5, 1.0, 0xffffff)
+    ride(mut t, mut plot, .Mill, t.knot(16, 4), -14.6, -0.55, 1.0, 0xffffff)
+    ride(mut t, mut plot, .Mill, t.knot(18, 3), -14.6, -0.55, 0.92, 0xffffff)
+    ride(mut t, mut plot, .Mill, t.knot(14, 2), 15.0, 0.55, 0.86, 0xffffff)
+    // Every one of them stands behind a fence. The windmills on the left look down on a drop with a barrier.
+    barrier(mut t, M_FENCE, t.knot(9, 2), t.knot(9, 10), 1.0, 10.4, false)
+    barrier(mut t, M_FENCE, t.knot(14, -2), t.knot(14, 6), 1.0, 10.4, true)
+    ride(mut t, mut plot, .Pump, t.knot(29, 10), 14.0, 0.3, 1.0, 0xffffff)
+
+    for spot in BOARDS { board(mut t, mut plot, t.knot(spot.0, spot.1), spot.2, spot.3) }
+
+    // The cliffs above the pass.
+    for i in 0..n {
+        let q = t.nodes[i]
+        if t.zone(i) == .Cliffs && i % 3 == 1 {
+            let p = t.at(i, 0.0 - rng.between(10.9, 12.0))
+            let twist = rng.between(-0.10, 0.10)
+            cliff(mut t, mut rng, p.0, p.1, outward(q, -1.0) + twist)
+            for r in [2.0f32, 5.5] {
+                let c = t.at(i, 0.0 - 11.0 - r)
+                plot.taken.push((c.0, c.1, 4.4))
+            }
+            t.edge[i].0 = std.f32.min(t.edge[i].0, 8.6)
+        }
+    }
+
+    // Mustard on both sides of the hill.
+    mustard(mut t, mut rng, mut plot, t.knot(13, 4), t.knot(17, 1), -1.0, 11.6, 6)
+    mustard(mut t, mut rng, mut plot, t.knot(17, 2), t.knot(20, -2), -1.0, 11.6, 6)
+    mustard(mut t, mut rng, mut plot, t.knot(13, 6), t.knot(20, -1), 1.0, 11.6, 6)
+
+    rails(mut t)
+    // Rubber round the outside of every tight bend that has no other barrier.
+    let i: u64 = 0
+    while i < n {
+        let bend = t.nodes[i].bend
+        if std.f32.abs(bend) < 0.026 {
+            i += 1
+            continue
+        }
+        let side: f32 = if bend > 0.0 { -1.0 } else { 1.0 }
+        let last = i
+        while last + 1 < n && t.nodes[last + 1].bend * bend > 0.0 && std.f32.abs(t.nodes[last + 1].bend) > 0.022 { last += 1 }
+        let open = true
+        for k in i..(last + 1) { if (if side < 0.0 { t.edge[k].0 } else { t.edge[k].1 }) < LIMIT { open = false } }
+        if open && last > i + 1 { barrier(mut t, M_TYRES, i, last, side, 9.3, false) }
+        i = last + 1
+    }
+    settle_edges(mut t)
+}
+
+/// One plant or rock for a stretch of road, close to the road where it gives the picture its depth.
+fn beside(mut t: Track, mut rng: Rng, z: Zone, x: f32, y: f32) {
+    let pick = rng.next()
+    match z {
+        .Village => { if pick < 0.7 { palm(mut t, mut rng, x, y) } else { banana(mut t, mut rng, x, y) } }
+        .Cliffs => { if pick < 0.5 { tree(mut t, mut rng, x, y, 0.2) } else if pick < 0.8 { rock(mut t, mut rng, x, y, 0.0) } else { bush(mut t, mut rng, x, y) } }
+        .Grove => { if pick < 0.78 { bamboo(mut t, mut rng, x, y) } else if pick < 0.86 { tree(mut t, mut rng, x, y, 0.0) } else { banana(mut t, mut rng, x, y) } }
+        .Paddies => { if pick < 0.80 { palm(mut t, mut rng, x, y) } else if pick < 0.92 { banana(mut t, mut rng, x, y) } else { bush(mut t, mut rng, x, y) } }
+        .River => { if pick < 0.7 { palm(mut t, mut rng, x, y) } else { bush(mut t, mut rng, x, y) } }
+        .Mustard => { if pick < 0.6 { tree(mut t, mut rng, x, y, 0.0) } else { bush(mut t, mut rng, x, y) } }
+        .Rocks => { if pick < 0.30 { palm(mut t, mut rng, x, y) } else if pick < 0.82 { rock(mut t, mut rng, x, y, 0.15) } else { tree(mut t, mut rng, x, y, 0.4) } }
+        .Meadows => { if pick < 0.6 { tree(mut t, mut rng, x, y, 0.55) } else if pick < 0.75 { banana(mut t, mut rng, x, y) } else { bush(mut t, mut rng, x, y) } }
+    }
+}
+
+/// What grows and lies in and along the river, the lake and the ponds.
+fn waterside(mut t: Track, mut rng: Rng) {
+    for k in 0..STONES.len() {
+        let s = t.river.stone(k)
+        // It stands on the bottom and its head is out of the water.
+        let z = t.ground(s.0, s.1) - 0.1
+        let at = standing(s.0, s.1, z, k.to_f32() * 1.7, s.2)
+        at.cz = std.f32.max((RIVER_Z + 0.45 + 0.2 * s.2 - z) / MESH_SIZE[M_ROCK_A].1, s.2)
+        at.tint = ink(0xd8cfc2, 1.0)
+        t.decor.push(Decor { mesh: M_ROCK_A, leaf: NO_LEAF, at, x: s.0, y: s.1, z, reach: 1.7 * s.2, high: MESH_SIZE[M_ROCK_A].1 * at.cz })
+    }
+    let many = t.river.mids.len()
+    for i in 0..many {
+        let m = t.river.mids[i]
+        if m.x < LAND_X + 8.0 || m.x > LAND_X + LAND_W - 8.0 || m.y < LAND_Y + 8.0 || m.y > LAND_Y + LAND_H - 8.0 { continue }
+        for side in [-1.0f32, 1.0] {
+            let near = t.away(m.x + m.fy * side * 8.8, m.y - m.fx * side * 8.8)
+            if near < 9.8 { continue }
+            if rng.next() < 0.62 {
+                let off = side * rng.between(8.0, 9.6)
+                let x = m.x + m.fy * off + rng.between(-0.8, 0.8)
+                let y = m.y - m.fx * off + rng.between(-0.8, 0.8)
+                set(mut t, M_REEDS, NO_LEAF, x, y, rng.between(0.0, 6.0), rng.between(0.8, 1.35), GREENS[rng.below(4)])
+            }
+            if i % 9 == 4 && rng.next() < 0.75 {
+                let off = side * rng.between(5.4, 6.4)
+                let at = standing(m.x + m.fy * off, m.y - m.fx * off, RIVER_Z + 0.05, rng.between(0.0, 6.0), rng.between(1.2, 1.9))
+                t.decor.push(Decor { mesh: M_LILY, leaf: NO_LEAF, at, x: at.px, y: at.py, z: at.pz, reach: 2.8, high: 0.2 })
+            }
+            if i % 7 == 2 && rng.next() < 0.6 {
+                let off = side * rng.between(6.6, 8.6)
+                set(mut t, if rng.next() < 0.4 { M_ROCK_A } else { M_ROCK_C }, NO_LEAF, m.x + m.fy * off, m.y - m.fx * off, rng.between(0.0, 6.0), rng.between(0.7, 1.2), 0xcfc4b4)
+            }
+        }
+    }
+    for k in 0..t.patches.len() {
+        let p = t.patches[k]
+        if p.kind != .Pond { continue }
+        for _ in 0..(p.w * 0.9).to_u64() {
+            let a = rng.between(0.0, std.f32.TAU)
+            let q = rng.between(0.45, 0.80)
+            let x = p.x + std.f32.sin(a) * q * std.f32.min(p.w, p.h)
+            let y = p.y + std.f32.cos(a) * q * std.f32.min(p.w, p.h)
+            if p.z - t.ground(x, y) < 0.35 { continue }
+            let at = standing(x, y, p.z + 0.05, rng.between(0.0, 6.0), rng.between(1.2, 2.2))
+            t.decor.push(Decor { mesh: M_LILY, leaf: NO_LEAF, at, x, y, z: at.pz, reach: 3.1, high: 0.2 })
+        }
+    }
+}
+
+fn plant(mut t: Track) {
+    let rng = Rng.new(2006)
+    let plot = Plot { taken: [] }
+    // Water and fields first, so nothing grows in them. A lake lies below the pass, and rice lines the low road.
+    let _ = patch(mut t, mut plot, 75.0, 155.0, 23.0, 17.0, 0.25, .Pond)
+    for i in t.knot(8, 6)..t.knot(11, -5) {
+        if i % 6 != 0 { continue }
+        let q = t.nodes[i]
+        for side in [-1.0f32, 1.0] {
+            let h = rng.between(7.0, 9.0)
+            let p = t.at(i, side * (12.6 + h))
+            let _ = patch(mut t, mut plot, p.0, p.1, rng.between(9.6, 10.6), h, outward(q, side), .Paddy)
+        }
+    }
+    for spot in [(21u64, 4i64, -26.0f32), (23, 0, 28.0), (24, -5, 26.0)] {
+        let p = t.at(t.knot(spot.0, spot.1), spot.2)
+        let _ = patch(mut t, mut plot, p.0, p.1, 11.0, 8.5, rng.between(0.0, 3.0), .Pond)
+    }
+    for _ in 0..500u64 {
+        let x = rng.between(LAND_X + 14.0, LAND_X + LAND_W - 14.0)
+        let y = rng.between(LAND_Y + 14.0, LAND_Y + LAND_H - 14.0)
+        let s = t.spot(x, y)
+        let z = t.zone(s.node)
+        if s.away > 56.0 || (z != .Paddies && z != .Meadows && z != .Village) { continue }
+        let kind: PatchKind = if rng.next() < 0.85 { .Paddy } else { .Pond }
+        let _ = patch(mut t, mut plot, x, y, rng.between(7.0, 12.0), rng.between(6.0, 10.0), outward(t.nodes[s.node], 1.0), kind)
+    }
+    landmarks(mut t, mut rng, mut plot)
+
+    // Tall things close to the road. Fewer stand inside a tight bend, where they could hide the way, and none before a view.
+    for i in 0..t.nodes.len() {
+        let q = t.nodes[i]
+        let z = t.zone(i)
+        for side in [-1.0f32, 1.0] {
+            let inside = std.f32.abs(q.bend) > 0.024 && (q.bend > 0.0) == (side > 0.0)
+            let often: f32 = match z { .Village => 0.20, .Cliffs => 0.40, .Grove => 0.95, .Paddies => 0.42, .River => 0.2, .Mustard => 0.07, .Rocks => 0.5, .Meadows => 0.45 }
+            if rng.next() > (if inside { often * 0.3 } else { often }) || t.view(i, side) { continue }
+            let fenced = (if side < 0.0 { t.edge[i].0 } else { t.edge[i].1 }) < 9.0
+            let far = if z == .Village { rng.between(12.4, 16.0) } else if fenced { rng.between(10.8, 12.4) } else { rng.between(9.4, 11.4) }
+            let p = t.at(i, side * far)
+            let x = p.0 + q.tx * rng.between(-1.6, 1.6)
+            let y = p.1 + q.ty * rng.between(-1.6, 1.6)
+            if t.away(x, y) < 9.2 || !plot.free(x, y, 1.5) || t.river.away(x, y) < 13.5 { continue }
+            plot.taken.push((x, y, 1.9))
+            beside(mut t, mut rng, z, x, y)
+        }
+    }
+
+    // Then whatever grows wild. Each stretch has its own mix, thickest beside the road.
+    for _ in 0..7600u64 {
+        let x = rng.between(LAND_X + 4.0, LAND_X + LAND_W - 4.0)
+        let y = rng.between(LAND_Y + 4.0, LAND_Y + LAND_H - 4.0)
+        let s = t.spot(x, y)
+        if s.away < 8.7 || s.away > 62.0 { continue }
+        if s.away > 26.0 && rng.next() < 0.5 { continue }
+        let wet = t.river.away(x, y)
+        if wet < 10.5 { continue }
+        let z = t.zone(s.node)
+        let side: f32 = if t.side(s.node, x, y) > 0.0 { 1.0 } else { -1.0 }
+        let pick = rng.next()
+        // How likely: palm, tree, bamboo, banana, bush. The rest are rocks.
+        let mix: (f32, f32, f32, f32, f32) = match z {
+            .Village => (0.36, 0.26, 0.04, 0.14, 0.18)
+            .Cliffs => (0.03, 0.44, 0.04, 0.0, 0.24)
+            .Grove => (0.03, 0.20, 0.55, 0.08, 0.12)
+            .Paddies => (0.56, 0.08, 0.02, 0.12, 0.18)
+            .River => (0.30, 0.26, 0.10, 0.08, 0.22)
+            .Mustard => (0.0, 0.42, 0.0, 0.0, 0.50)
+            .Rocks => (0.16, 0.14, 0.0, 0.02, 0.20)
+            .Meadows => (0.10, 0.40, 0.06, 0.10, 0.28)
+        }
+        let a = mix.0
+        let b = a + mix.1
+        let c = b + mix.2
+        let d = c + mix.3
+        let e = d + mix.4
+        let small = pick >= d
+        // Only low things grow where there is something to look at.
+        if !small && (s.away < 10.6 || wet < 13.0 || s.away < 24.0 && t.view(s.node, side)) { continue }
+        if small && s.away < 13.0 && t.view(s.node, side) { continue }
+        let fenced = (if side < 0.0 { t.edge[s.node].0 } else { t.edge[s.node].1 }) < 9.0
+        if fenced && s.away < 11.0 { continue }
+        let room: f32 = if pick < a { 2.6 } else if pick < b { 3.7 } else if pick < c { 2.7 } else if pick < d { 1.9 } else { 1.2 }
+        if !plot.free(x, y, room) { continue }
+        plot.taken.push((x, y, room))
+        if pick < a { palm(mut t, mut rng, x, y) }
+        else if pick < b { tree(mut t, mut rng, x, y, if z == .Meadows { 0.40 } else if z == .Village { 0.30 } else { 0.08 }) }
+        else if pick < c { bamboo(mut t, mut rng, x, y) }
+        else if pick < d { banana(mut t, mut rng, x, y) }
+        else if pick < e { bush(mut t, mut rng, x, y) }
+        else if s.away > 10.4 { rock(mut t, mut rng, x, y, if s.away < 14.0 { 0.0 } else if z == .Cliffs || z == .Rocks { 0.35 } else { 0.08 }) }
+    }
+    // Tall grass along the edge of the road, and drifts of wild flowers.
+    for i in 0..t.nodes.len() {
+        let q = t.nodes[i]
+        let z = t.zone(i)
+        for _ in 0..6u64 {
+            let side: f32 = if rng.next() < 0.5 { -1.0 } else { 1.0 }
+            let far = 7.5 + rng.next() * rng.next() * 13.0
+            let p = t.at(i, side * far)
+            let along = rng.between(-2.0, 2.0)
+            let x = p.0 + q.tx * along
+            let y = p.1 + q.ty * along
+            if t.away(x, y) < 7.4 || !plot.free(x, y, 0.1) || t.river.away(x, y) < 11.0 { continue }
+            set(mut t, if rng.next() < 0.6 { M_TUFT_A } else { M_TUFT_B }, NO_LEAF, x, y, rng.between(0.0, 6.0), rng.between(0.42, 0.80), GREENS[rng.below(6)])
+        }
+        let often: f32 = match z { .Meadows => 0.55, .Cliffs => 0.30, .Rocks => 0.25, .Grove => 0.10, .River => 0.4, _ => 0.0 }
+        if rng.next() > often { continue }
+        let side: f32 = if rng.next() < 0.5 { -1.0 } else { 1.0 }
+        let p = t.at(i, side * rng.between(9.6, 15.0))
+        let mesh = if z == .Meadows { if rng.next() < 0.7 { M_DAISY } else { M_PINK } } else if z == .Cliffs || z == .Rocks { M_PINK } else { M_DAISY }
+        for _ in 0..9u64 {
+            let x = p.0 + rng.between(-2.6, 2.6)
+            let y = p.1 + rng.between(-2.6, 2.6)
+            if t.away(x, y) < 8.6 || t.river.away(x, y) < 11.0 { continue }
+            set(mut t, mesh, NO_LEAF, x, y, rng.between(0.0, 6.0), rng.between(0.7, 1.1), 0xffffff)
+        }
+    }
+    water(mut t, mut rng)
+    waterside(mut t, mut rng)
+}

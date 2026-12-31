@@ -1,0 +1,190 @@
+namespace prally
+
+/// Everything a car must never touch, as circles: cows with all the room they may wander in, and the tall moving things.
+fn precious(g: Game) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = []
+    for r in g.track.rides { out.push((r.x, r.y, if r.kind == .Mill { 2.6 * r.size } else { 1.0 })) }
+    out
+}
+
+test "no car ever gets past a fence, a barrier or the bridge, however hard it tries" {
+    let g = Game.new()
+    let n = g.track.nodes.len()
+    let sights = precious(g)
+    let nearest_cow_: f32 = 999.0
+    let nearest_sight: f32 = 999.0
+    let furthest: f32 = 0.0
+    for start in 0..(n / 2) {
+        for side in [-1.0f32, 1.0] {
+            for hard in [0.5f32, 1.4] {
+                g.begin()
+                g.phase = .Racing
+                for i in 1..4u64 { g.cars[i].x = 9000.0 }
+                let node = start * 2
+                let here = g.track.nodes[node]
+                let p = g.track.at(node, side * 3.0)
+                let a = std.f32.atan2(here.tx, here.ty) + side * hard
+                g.cars[0].x = p.0
+                g.cars[0].y = p.1
+                g.cars[0].node = node
+                g.cars[0].angle = a
+                // Faster than nitro ever gets it.
+                g.cars[0].vx = std.f32.sin(a) * 58.0
+                g.cars[0].vy = std.f32.cos(a) * 58.0
+                for k in 0..150u64 {
+                    // Half way through it is blown up, and slides on as a wreck.
+                    if k == 60 && hard > 1.0 { g.cars[0].wrecked = 0.8 }
+                    g.cars[0].turbo = 1.0
+                    let c = g.cars[0]
+                    if c.wrecked > 0.0 {
+                        tick(mut g, Wish {})
+                    } else {
+                        // The other cars are out of the way, so only this one is moved.
+                        let off = g.track.side(c.node, c.x, c.y)
+                        g.cars[0].on_road = std.f32.abs(off) < ROAD_HALF + 0.9
+                        g.cars[0].drive(Wish { steer: side * 0.4, turbo: true }, TICK)
+                        bump_props(mut g, 0)
+                        count_laps(mut g, 0)
+                        keep_in(mut g, 0, g.cars[0].node)
+                    }
+                    let q = g.cars[0]
+                    let e = g.track.edge[q.node]
+                    let at = g.track.side(q.node, q.x, q.y)
+                    if q.wrecked <= 0.0 { assert at < e.1 + 0.6 && at > 0.0 - e.0 - 0.6 }
+                    furthest = std.f32.max(furthest, g.track.away(q.x, q.y))
+                    for m in g.track.meadows {
+                        // Cows keep to the inside of their meadow. Its edge is what counts, wherever they are now.
+                        for j in 0..5u64 {
+                            let w = g.track.pasture(m, j.to_f32() / 4.0, 0.0)
+                            nearest_cow_ = std.f32.min(nearest_cow_, std.f32.hypot(q.x - w.0, q.y - w.1))
+                        }
+                    }
+                    for w in sights { nearest_sight = std.f32.min(nearest_sight, std.f32.hypot(q.x - w.0, q.y - w.1) - w.2) }
+                }
+            }
+        }
+    }
+    let _ = dbg("furthest from the road $furthest m, nearest to a cow $nearest_cow_ m, to a tall thing $nearest_sight m, middle to middle")
+    // Half a car is 2.7 metres long, half a cow 1.8.
+    assert furthest < LIMIT + 0.6
+    assert nearest_cow_ > 2.7 + 0.6
+    assert nearest_sight > 2.7
+}
+
+test "no cow ever walks into the hay" {
+    let g = Game.new()
+    let hay: Vec<(f32, f32)> = []
+    for d in g.track.decor { if d.mesh == M_HAYSTACK || d.mesh == M_BALE { hay.push((d.x, d.y)) } }
+    assert hay.len() == g.track.meadows.len() * 2
+    let nearest: f32 = 999.0
+    for _ in 0..36000u64 {
+        graze(mut g, 0.0166667)
+        for c in g.cows { for h in hay { nearest = std.f32.min(nearest, std.f32.hypot(c.x - h.0, c.y - h.1)) } }
+    }
+    let _ = dbg("nearest $nearest m, middle to middle")
+    // Half a cow is 1.8 metres long, half the haystack 1.8.
+    assert nearest > 3.6
+}
+
+test "cows live in their meadows: they graze, look about and walk, and never leave or bump into each other" {
+    let g = Game.new()
+    assert g.cows.len() >= 6 && g.cows.len() <= 9
+    let before = g.cows.clone()
+    let moods: [u64; 3] = [0, 0, 0]
+    let closest: f32 = 999.0
+    let quickest: f32 = 0.0
+    let walked: f32 = 0.0
+    for _ in 0..18000u64 {
+        let last = g.cows.clone()
+        graze(mut g, 0.0166667)
+        for k in 0..g.cows.len() {
+            let c = g.cows[k]
+            moods[match c.mood { .Graze => 0u64, .Look => 1, .Walk => 2 }] += 1
+            let step = std.f32.hypot(c.x - last[k].x, c.y - last[k].y)
+            walked += step
+            quickest = std.f32.max(quickest, step / 0.0166667)
+            let m = g.track.meadows[c.home]
+            let s = g.track.spot(c.x, c.y)
+            assert s.away > m.near - 0.5 && s.away < m.far + 0.6
+            assert s.node >= m.from && s.node <= m.to
+            assert c.low >= 0.0 && c.low <= 1.0 && std.f32.abs(c.look) <= 1.0 && std.f32.abs(c.tail) < 0.8 && c.step >= 0.0 && c.step < 1.0
+            for j in (k + 1)..g.cows.len() { closest = std.f32.min(closest, std.f32.hypot(c.x - g.cows[j].x, c.y - g.cows[j].y)) }
+        }
+    }
+    let _ = dbg("five minutes: grazing ${moods[0]} looking ${moods[1]} walking ${moods[2]}, closest $closest m, quickest $quickest m/s, each walked ${walked / g.cows.len().to_f32()} m")
+    assert moods[0] > moods[1] && moods[1] > 5000 && moods[2] > 5000
+    assert closest > 3.0 && quickest < 0.9 && walked > 60.0
+    let moved: u64 = 0
+    for k in 0..g.cows.len() { if std.f32.hypot(g.cows[k].x - before[k].x, g.cows[k].y - before[k].y) > 1.0 { moved += 1 } }
+    assert moved + 2 >= g.cows.len()
+}
+
+test "a cow's pose fits into the three numbers the painter reads" {
+    for k in 0..400u64 {
+        let f = k.to_f32() / 400.0
+        let c = Cow { x: 0.0, y: 0.0, angle: 0.0, home: 0, kind: 0, mood: .Walk, wait: 0.0, to_x: 0.0, to_y: 0.0, pace: f * 0.8, step: std.f32.fract(f * 7.3), low: f, look: f * 2.0 - 1.0, tail: 0.3 }
+        let t = c.posed(standing(1.0, 2.0, 3.0, 0.4, COW_SIZE))
+        // The same sums as in shaders/thing.vert.glsl.
+        let a = 0.0 - t.p - 1.0
+        assert t.p <= -1.0 && t.p > -50.0
+        assert std.f32.abs(std.f32.floor(a) / 31.0 - std.f32.min(c.pace / 0.7, 1.0)) < 0.04
+        assert std.f32.abs(std.f32.fract(a) - c.step) < 0.01
+        assert std.f32.abs(std.f32.fract(t.q) - c.low) < 0.01
+        assert std.f32.abs(std.f32.floor(t.q) / 31.5 - 1.0 - c.look) < 0.04
+    }
+}
+
+test "animals never change a race" {
+    let a = Game.new()
+    let b = Game.new()
+    b.wild = Rng.new(77)
+    a.begin()
+    b.begin()
+    for k in 0..1800u64 {
+        a.key(0, k % 90 < 12)
+        b.key(0, k % 90 < 12)
+        a.step(0.0166667)
+        b.step(0.0166667)
+    }
+    for i in 0..a.cars.len() { assert a.cars[i].x == b.cars[i].x && a.cars[i].y == b.cars[i].y && a.cars[i].armor == b.cars[i].armor }
+}
+
+test "the eagle crosses the sky at odd times and never covers the player's car" {
+    let g = Game.new()
+    g.resize(390.0, 844.0, 47.0, 34.0)
+    g.begin()
+    let flights: Vec<(f32, u64)> = []
+    let up = false
+    let nearest: f32 = 999.0
+    let seen: f32 = 0.0
+    for _ in 0..12000u64 {
+        for _ in 0..2u64 {
+            let me = think(mut g, 0, TICK)
+            tick(mut g, me)
+        }
+        g.cars[0].finish = 0.0
+        g.phase = .Racing
+        g.view.chase(g.track, g.cars[0], false, 0.0166667)
+        settle(mut g, 0.0166667)
+        soar(mut g, 0.0166667)
+        g.view.aim(g.poses[0].z)
+        let e = g.eagle
+        if e.t >= 0.0 && !up { flights.push((g.clock, e.path)) }
+        up = e.t >= 0.0
+        if !up || g.cars[0].wrecked > 0.0 || g.cars[0].shielded > 0.0 || g.cars[0].dizzy > 0.0 { continue }
+        assert e.z > g.poses[0].z + 8.0 && std.f32.is_finite(e.x + e.y + e.angle + e.roll + e.pitch)
+        let p = g.view.on_glass(e.x, e.y, e.z)
+        let q = g.view.on_glass(g.cars[0].x, g.cars[0].y, g.poses[0].z + 0.8)
+        if p.0 > 0.0 && p.0 < 390.0 && p.1 > 0.0 && p.1 < 844.0 {
+            seen += 0.0166667
+            nearest = std.f32.min(nearest, std.f32.hypot(p.0 - q.0, p.1 - q.1))
+        }
+    }
+    let _ = dbg("${flights.len()} flights, in the picture for $seen s, nearest to the car $nearest points")
+    assert flights.len() > 6 && flights.len() < 18
+    let kinds: u32 = 0
+    for f in flights { kinds |= 1u32 << f.1.to_u32() }
+    assert kinds == 15
+    for k in 2..flights.len() { assert std.f32.abs((flights[k].0 - flights[k - 1].0) - (flights[k - 1].0 - flights[k - 2].0)) > 0.01 }
+    assert seen > 15.0 && nearest > 90.0
+}

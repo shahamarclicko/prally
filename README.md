@@ -1,20 +1,26 @@
 # Prally
 
-A 3D combat racer for phones, seen from above, written in [Blood](https://blood-lang.org) with no game engine.
-Three laps, three rivals, rockets, mines and turbo.
+A 3D combat racer for phones, seen from above: three laps, three rivals, rockets, mines, turbo and a lot of mud.
+Written from scratch in [Blood](https://blood-lang.org), with no game engine. One game, and three thin shells that run it on
+Android, iPhone and in a browser.
 
-**This is still an early version:** one car and one track. There is no shop or career yet, and the only things it remembers
-are your camera, music and sound choices.
+![Four rally cars splash through a river. White water falls over the edge of the road.](docs/ford.jpg)
 
-> Blood is early pre-alpha. This project is pinned to **0.0.28**; do not update it casually, because new versions break code.
+| ![Cows graze behind a fence beside the road](docs/meadow.jpg) | ![A red arched bridge over a river](docs/bridge.jpg) | ![A windmill in a field of mustard](docs/windmill.jpg) | ![A Ferris wheel beside a road of red earth](docs/wheel.jpg) |
+|---|---|---|---|
+
+**This is an early version:** one car and one track. There is no shop or career yet, and the only things it remembers are your
+camera, music and sound choices.
 
 ## Play it
 
+Everything is on the [releases page](https://github.com/shahamarclicko/prally/releases/latest).
+
 | | How |
 |---|---|
-| **Android** | Copy `android/build/prally.apk` to a 64-bit phone with Android 9 or newer and open it. It installs over earlier versions. |
-| **iPhone** | Open `ios/Prally.xcodeproj` in Xcode 16 or newer, choose your team under Signing, press Run. |
-| **Computer** | Open `web/dist/prally.html`. |
+| **Android** | Copy `prally-android.apk` to a 64-bit phone with Android 9 or newer and open it. |
+| **iPhone** | Apple only lets signed apps run, and `prally-ios-unsigned.ipa` is not signed. Open `ios/Prally.xcodeproj` in Xcode with your own Apple ID and press Run, or sign the file with a sideloading tool. Needs iOS 17.4 or newer. |
+| **Computer** | Open `prally-web.html` in a browser. It also runs on phones. |
 
 On a phone, put your thumb on the arrows to steer; the car accelerates by itself.
 On a computer: left and right arrows steer, down brakes, up is turbo, Space rocket, M mine, C camera, N music, B sound effects,
@@ -24,6 +30,8 @@ The title and pause screens have switches for music, sound effects and the camer
 road and never with your steering. **North up** never turns at all.
 
 ## Build it
+
+> Blood is early pre-alpha. This project is pinned to **0.0.28**; do not update it casually, because new versions break code.
 
 Install Blood 0.0.28 (macOS 15+ on Apple silicon, or Linux):
 
@@ -35,13 +43,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 | Command | Makes | Also needs |
 |---|---|---|
 | `blood test` | runs the tests | |
-| `./web/build.sh` | `web/dist/prally.html` | `brew install llvm lld` |
-| `./android/build.sh` | `android/build/prally.apk` | `brew install llvm lld openjdk` |
+| `./web/build.sh` | `web/dist/prally.html` | LLVM with lld (`brew install llvm lld`) |
+| `./android/build.sh` | `android/build/prally.apk` | LLVM with lld, a JDK 17 or newer |
 | Run in Xcode | the iPhone app | Xcode 16 or newer |
 | `./art/make.sh` | all models and pictures again | see the top of that file |
-| `./sound/make.sh` | all sounds and both tunes again | Python with numpy and scipy, `brew install ffmpeg` |
+| `./sound/make.sh` | all sounds and both tunes again | Python with numpy and scipy, ffmpeg |
 
-The Android build needs no Android Studio. It signs with a throwaway test key, so make your own before publishing.
+The Android build needs no Android Studio and no NDK. It signs with a key it makes on your computer. To sign with your own,
+set `PRALLY_KEY` (a PKCS12 file) and `PRALLY_KEY_PASSWORD`.
 
 ## Where things are
 
@@ -65,7 +74,6 @@ The Android build needs no Android Studio. It signs with a throwaway test key, s
 | `assets/` | Finished models, pictures and sounds. Made by `art/` and `sound/`. |
 | `art/` | Scripts that model and paint everything. All original, except the animals and the tall things that move. |
 | `sound/` | Recordings, and the scripts that cut, clean and level them. `LEVEL` in `pack.py` sets how loud each one is. |
-| `CREDITS.md` | Who made the animals, the moving things, the recordings and the music, and **which of them have to be named** when you publish. |
 | `host/` | The plain C functions the iPhone and browser versions call. |
 | `android/`, `ios/`, `web/` | One thin shell each: a screen, fingers, a buzz, and a drawing class that follows the game's list. |
 
@@ -73,22 +81,37 @@ The Android build needs no Android Studio. It signs with a throwaway test key, s
 
 Every frame the game writes four short lists: the light and camera, which models stand where, loose triangles for smoke
 and buttons, and the order to draw it all in. The shell copies them to the graphics chip and follows the order.
-An average frame is about 66,000 triangles, plus 62,000 for shadows, and takes the game itself 0.08 ms.
+An average frame is about 66,000 triangles, plus 62,000 for shadows, and takes the game itself 0.08 ms on a desktop computer.
 
 The river is a ribbon of corners laid along its own bends. Each corner knows how deep the water is, which way it runs and
 how much white water there is, and `shaders/water.frag.glsl` moves the waves and foam along with the current. Cows and tube
 men are single models too: the painter bends them, from three numbers that the game sends (`shaders/thing.vert.glsl`).
 
 Sound works the same way. The game keeps a list of what has just begun to sound, thirteen sounds that go on (engines, skidding,
-mud, river, crowd, countryside), and which tune plays. On phones the game's own mixer turns that into numbers for the loudspeaker, on a
-separate thread. In the browser, Web Audio does the mixing.
+mud, river, crowd, countryside), and which tune plays. On phones the game's own mixer turns that into numbers for the
+loudspeaker, on a separate thread. In the browser, Web Audio does the mixing.
 
 If Blood stops being a good fit, only `game/` has to be rewritten; the shells, shaders and art stay.
 
 ## Not tested yet
 
-- Neither app has run on a real phone. The Android app was installed and played in an Android 11 emulator, sound included. Its real speed is unknown.
-- Nobody has listened to the sound yet. It was checked with measurements and with a program that recognises sounds. Loudness and balance need a pair of ears.
-- The iPhone app has never been built in Xcode. Its Swift and Metal code were checked against stand-ins for Apple's libraries.
-- `android/build.sh` has only run on Linux.
-# prally
+- Neither app has run on a real phone. The Android app was installed and played in an Android 11 emulator, sound included. Its
+  real speed is unknown.
+- Nobody has listened to the sound closely. It was checked with measurements and with a program that recognises sounds.
+  Loudness and balance need a pair of ears.
+
+If you try it on a phone, please [open an issue](https://github.com/shahamarclicko/prally/issues) and say which phone it was
+and how smoothly it ran.
+
+## Help out
+
+Bug reports, ideas and pull requests are welcome. Run `blood check`, `blood test` and `blood lint` before you send a change;
+GitHub runs them again and builds all three versions. [CLAUDE.md](CLAUDE.md) lists the rules the code follows. It is written
+for AI coding tools, and useful to people too. Anything you add, code or art, has to be your own or under a licence that allows
+commercial use, with a line in [CREDITS.md](CREDITS.md).
+
+## Licence
+
+Code and original art: [MIT](LICENSE). The animals, the moving landmarks, the recordings and the music are by others and keep
+their own licences, all of which allow commercial use. Some of their makers **have to be named** wherever the game is
+published: see [CREDITS.md](CREDITS.md). Software by others is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

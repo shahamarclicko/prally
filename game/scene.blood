@@ -1,0 +1,347 @@
+/// Sets the stage for one frame: light, land, scenery, cars, and the smoke and fire between them.
+namespace prally
+
+/// The way to the sun. Shadows fall the other way, always in the same direction, as they do outdoors.
+const SUN_X: f32 = -0.5140
+const SUN_Y: f32 = 0.4206
+const SUN_Z: f32 = 0.7476
+/// Half the width of the square that has shadows, in metres, and how many dots its picture has across.
+const SHADE_HALF: f32 = 46.0
+const SHADE_DOTS: f32 = 2048.0
+/// Scenery further than this from the player's car is not drawn, in metres.
+const FAR_OFF: f32 = 85.0
+
+const CREW: [u32; 4] = [0xffc31f, 0x17b3a6, 0x9a4fe0, 0xe9edf2]
+
+/// Cells of the effects sheet, in the order art/sprites.py draws them.
+const SMOKE: u64 = 0
+const FIRE: u64 = 4
+const GLOW: u64 = 6
+const RING: u64 = 7
+const TRACKS: u64 = 8
+const STAR: u64 = 10
+const MARKER: u64 = 11
+const SHADE: u64 = 12
+const CHEVRON: u64 = 13
+const STREAK: u64 = 14
+const BURN: u64 = 15
+
+/// Makes the ground. The apps call this once and keep the result on the graphics chip.
+pub fn Game.lay_ground(mut g: Game) -> Land {
+    let l = Land.new(g.track)
+    g.tiles = l.tiles.clone()
+    l
+}
+
+fn light_up(mut g: Game) {
+    let l = g.view.lens
+    let m = l.matrix()
+    for i in 0..16u64 { g.stage.light[i] = m[i] }
+    // The shadow picture: seen from the sun, centred a little ahead of the car, moved in whole dots so edges stay still.
+    let rx: f32 = 0.0 - SUN_Y
+    let ry: f32 = SUN_X
+    let flat = std.f32.hypot(rx, ry)
+    rx /= flat
+    ry /= flat
+    let ux = 0.0 - ry * SUN_Z
+    let uy = rx * SUN_Z
+    let uz = ry * SUN_X - rx * SUN_Y
+    let reach: f32 = std.f32.lerp(15.0, 4.0, g.view.show)
+    let len = std.f32.max(std.f32.hypot(l.fx, l.fy), 0.05)
+    let mx = g.view.car_x + l.fx / len * reach
+    let my = g.view.car_y + l.fy / len * reach
+    let dot = SHADE_HALF * 2.0 / SHADE_DOTS
+    let mz = g.poses[0].z
+    let a = std.f32.round((mx * rx + my * ry) / dot) * dot
+    let b = std.f32.round((mx * ux + my * uy + mz * uz) / dot) * dot
+    let deep: f32 = 70.0
+    let c = mx * SUN_X + my * SUN_Y + mz * SUN_Z
+    let k = 1.0 / SHADE_HALF
+    let sun: [f32; 16] = [
+        rx * k, ux * k, 0.0 - SUN_X / deep, 0.0
+        ry * k, uy * k, 0.0 - SUN_Y / deep, 0.0
+        0.0, uz * k, 0.0 - SUN_Z / deep, 0.0
+        0.0 - a * k, 0.0 - b * k, c / deep, 1.0
+    ]
+    for i in 0..16u64 { g.stage.light[16 + i] = sun[i] }
+    let v = g.view
+    let rest: [f32; 32] = [
+        l.cx, l.cy, l.cz, std.f32.rem_euclid(v.time, 600.0)
+        g.cars[0].x, g.cars[0].y, g.poses[0].z + 0.9, std.f32.lerp(15.0, 40.0, v.show)
+        SUN_X, SUN_Y, SUN_Z, 0.94
+        2.55, 2.20, 1.68, 0.0
+        0.36, 0.47, 0.68, 0.0
+        0.24, 0.20, 0.12, 0.0
+        0.52, 0.60, 0.64, 0.45
+        v.w, v.h, v.unit(), 0.0
+    ]
+    for i in 0..32u64 { g.stage.light[32 + i] = rest[i] }
+}
+
+fn land(mut g: Game) {
+    let l = g.view.lens
+    for t in g.tiles {
+        if !l.sees(t.x, t.y, t.z, t.r) { continue }
+        if t.wet { g.stage.water.push((t.first, t.count)) } else { g.stage.ground.push((t.first, t.count)) }
+    }
+    let me = g.cars[0]
+    for d in g.track.decor {
+        // The title looks all the way to the horizon, where haze and the dark top of the picture hide things anyway.
+        if std.f32.hypot(d.x - me.x, d.y - me.y) > FAR_OFF { continue }
+        // Something just out of the picture still throws its shadow into it.
+        let half = d.high * 0.5
+        if !l.sees(d.x - SUN_X / SUN_Z * half, d.y - SUN_Y / SUN_Z * half, d.z + half * 0.6, d.reach + half * 1.1) { continue }
+        g.stage.put(d.mesh, d.at)
+        if d.leaf != NO_LEAF { g.stage.put(d.leaf, d.at) }
+    }
+}
+
+/// A square lying on the ground, or floating flat above it. `cell` picks the picture; `adds` makes it glow.
+fn flat(mut s: Stage, x: f32, y: f32, z: f32, half: f32, turn: f32, cell: u64, adds: bool, c: u32) {
+    let sx = std.f32.sin(turn) * half
+    let cx = std.f32.cos(turn) * half
+    quad(mut s, (x, y, z), (cx, 0.0 - sx, 0.0), (sx, cx, 0.0), cell, adds, c)
+}
+
+/// A square that faces the camera.
+fn facing(mut s: Stage, l: Lens, x: f32, y: f32, z: f32, half: f32, turn: f32, cell: u64, adds: bool, c: u32) {
+    let sn = std.f32.sin(turn) * half
+    let cs = std.f32.cos(turn) * half
+    quad(mut s, (x, y, z), (l.rx * cs - l.ux * sn, l.ry * cs - l.uy * sn, 0.0 - l.uz * sn), (l.rx * sn + l.ux * cs, l.ry * sn + l.uy * cs, l.uz * cs), cell, adds, c)
+}
+
+fn quad(mut s: Stage, p: (f32, f32, f32), a: (f32, f32, f32), b: (f32, f32, f32), cell: u64, adds: bool, c: u32) {
+    let u0 = (cell % 4).to_f32() * 0.25 + 0.002 + (if adds { 2.0 } else { 0.0 })
+    let v0 = (cell / 4).to_f32() * 0.25 + 0.002
+    let u1 = u0 + 0.246
+    let v1 = v0 + 0.246
+    s.corner(p.0 - a.0 + b.0, p.1 - a.1 + b.1, p.2 - a.2 + b.2, u0, v0, c)
+    s.corner(p.0 + a.0 + b.0, p.1 + a.1 + b.1, p.2 + a.2 + b.2, u1, v0, c)
+    s.corner(p.0 + a.0 - b.0, p.1 + a.1 - b.1, p.2 + a.2 - b.2, u1, v1, c)
+    s.corner(p.0 - a.0 + b.0, p.1 - a.1 + b.1, p.2 - a.2 + b.2, u0, v0, c)
+    s.corner(p.0 + a.0 - b.0, p.1 + a.1 - b.1, p.2 + a.2 - b.2, u1, v1, c)
+    s.corner(p.0 - a.0 - b.0, p.1 - a.1 - b.1, p.2 - a.2 - b.2, u0, v1, c)
+}
+
+fn cars(mut g: Game) {
+    let l = g.view.lens
+    for i in 0..g.cars.len() {
+        let c = g.cars[i]
+        let p = g.poses[i]
+        if !l.sees(c.x, c.y, p.z + 1.0, 5.0) { continue }
+        // A car that has just been blown up hops, and lands crooked.
+        let hop = if p.thrown < 0.7 { std.f32.sin(p.thrown / 0.7 * std.f32.PI) * 1.9 } else { 0.0 }
+        let twist = if c.wrecked > 0.0 { std.f32.min(p.thrown / 0.7, 1.0) * 0.16 } else { 0.0 }
+        let up = p.z + p.air + hop
+        let base = leaning(c.x, c.y, up, c.angle, p.pitch + twist * 0.4, p.roll + twist)
+        let body = leaning(c.x, c.y, up + 0.02, c.angle, p.pitch + p.squat + twist * 0.4, p.roll + p.lean + twist)
+        let hurt = if c.wrecked > 0.0 { 1.0 } else { std.f32.clamp((0.75 - c.armor) * 0.95, 0.0, 0.75) }
+        body.p = c.paint.to_f32()
+        body.q = hurt
+        body.s = if c.braking { 1.0 } else { 0.0 }
+        base.p = body.p
+        base.q = hurt * 0.6
+        // Just back on the road and safe for a moment: the car flickers brighter.
+        if c.shielded > 0.0 && std.f32.fract(c.shielded * 5.0) < 0.5 { body.tint = 0xffa0a0a0 }
+        g.stage.put(M_CAR, body)
+        for w in 0..4u64 {
+            let side: f32 = if w % 2 == 0 { -1.0 } else { 1.0 }
+            let front = w < 2
+            let turn: f32 = (if front { c.steer * 0.42 } else { 0.0 }) + (if side < 0.0 { std.f32.PI } else { 0.0 })
+            g.stage.put(M_WHEEL, base.part(side * TREAD, if front { FRONT } else { REAR }, WHEEL, turn, p.turned * side))
+        }
+    }
+}
+
+fn herd(mut g: Game) {
+    let l = g.view.lens
+    for c in g.cows {
+        let z = g.track.ground(c.x, c.y)
+        if !l.sees(c.x, c.y, z + 1.0, 5.0) { continue }
+        g.stage.put(M_COW_A + c.kind, c.posed(standing(c.x, c.y, z, c.angle, COW_SIZE)))
+    }
+}
+
+/// The eagle's wingbeat is a row of sixteen models, one for each moment.
+fn eagle(mut g: Game) {
+    let l = g.view.lens
+    let e = g.eagle
+    // Its shadow can be in the picture before it is.
+    if e.t < 0.0 || !(l.sees(e.x, e.y, e.z, 4.0) || l.sees(e.x - SUN_X / SUN_Z * e.z, e.y - SUN_Y / SUN_Z * e.z, 0.0, 3.5)) { return }
+    let moment = std.num.min((e.beat * 16.0).to_u64(), 15)
+    g.stage.put(M_EAGLE_0 + moment, leaning(e.x, e.y, e.z, e.angle, e.pitch, e.roll).sized(EAGLE_SIZE))
+}
+
+fn loot(mut g: Game) {
+    let l = g.view.lens
+    let t = g.view.time
+    for k in 0..g.crates.len() {
+        let c = g.crates[k]
+        // A crate pops back up in the last moments of its wait.
+        if c.away > 0.35 || !l.sees(c.x, c.y, g.track.floor(c.x, c.y) + 1.0, 3.0) { continue }
+        let grow = if c.away > 0.0 { 1.0 - c.away / 0.35 } else { 1.0 }
+        let which: u64 = match c.kind { .Rockets => 0, .Mine => 1, .Turbo => 2, .Repair => 3 }
+        let bob = 0.10 * std.f32.sin(t * 2.6 + k.to_f32())
+        let turn = std.f32.atan2(l.fx, l.fy) + 0.22 * std.f32.sin(t * 1.1 + k.to_f32() * 2.0)
+        let z = g.track.floor(c.x, c.y)
+        g.stage.put(M_CRATE_0 + which, standing(c.x, c.y, z + 0.32 + bob, turn, 0.92 * grow))
+    }
+    for m in g.mines {
+        g.stage.put(M_MINE, standing(m.x, m.y, g.track.floor(m.x, m.y) + 0.02, m.x, 1.15))
+    }
+    for r in g.rockets {
+        if l.sees(r.x, r.y, r.z + 0.9, 2.0) { g.stage.put(M_ROCKET, leaning(r.x, r.y, r.z + 0.95, r.angle, 0.0, t * 9.0)) }
+    }
+}
+
+/// Marks that lie on the ground: tyre tracks, the start line, soft shade under cars, rings under crates.
+fn marks(mut g: Game) {
+    let l = g.view.lens
+    let t = g.view.time
+    let many = g.skids.len()
+    for k in 0..many {
+        let s = g.skids[k]
+        if !l.sees(s.x0, s.y0, s.z0, 1.5) { continue }
+        // The oldest tracks fade before they are reused.
+        let age = (g.skid_at + many - k - 1) % many
+        let old = std.f32.clamp((700.0 - age.to_f32()) / 200.0, 0.0, 1.0)
+        let dx = s.x1 - s.x0
+        let dy = s.y1 - s.y0
+        let len = std.f32.max(std.f32.hypot(dx, dy), 0.01)
+        let c = ink(0x2c1a10, std.f32.min(s.dark * 1.7, 0.75) * old)
+        let a: (f32, f32, f32) = (dy / len * 0.27, 0.0 - dx / len * 0.27, 0.0)
+        let b: (f32, f32, f32) = (dx * 0.52, dy * 0.52, (s.z1 - s.z0) * 0.5)
+        quad(mut g.stage, ((s.x0 + s.x1) * 0.5, (s.y0 + s.y1) * 0.5, (s.z0 + s.z1) * 0.5 + 0.045), a, b, TRACKS, false, c)
+    }
+    for i in 0..g.cars.len() {
+        let c = g.cars[i]
+        let z = g.poses[i].z + 0.06
+        if !l.sees(c.x, c.y, z, 4.0) { continue }
+        let dark = ink(0x000000, 0.62 - std.f32.min(g.poses[i].air * 0.25, 0.35))
+        for e in [-1.25f32, 0.0, 1.25] { flat(mut g.stage, c.x + c.fx() * e, c.y + c.fy() * e, z, 1.95, c.angle, SHADE, false, dark) }
+    }
+    for c in g.cows {
+        let z = g.track.ground(c.x, c.y)
+        if !l.sees(c.x, c.y, z, 3.0) { continue }
+        for e in [-0.7f32, 0.7] { flat(mut g.stage, c.x + std.f32.sin(c.angle) * e, c.y + std.f32.cos(c.angle) * e, z + 0.08, 1.15, c.angle, SHADE, false, ink(0x000000, 0.5)) }
+    }
+    for k in 0..g.crates.len() {
+        let c = g.crates[k]
+        if c.away > 0.35 || !l.sees(c.x, c.y, g.track.floor(c.x, c.y), 3.0) { continue }
+        let hue: u32 = match c.kind { .Rockets => 0xff5a3c, .Mine => 0xb9c4d6, .Turbo => 0x4ea8ff, .Repair => 0x57e07a }
+        let z = g.track.floor(c.x, c.y) + 0.12
+        flat(mut g.stage, c.x, c.y, z, 1.7, 0.0, SHADE, false, ink(0x000000, 0.55))
+        flat(mut g.stage, c.x, c.y, z + 0.02, 2.1 + 0.12 * std.f32.sin(t * 4.0 + k.to_f32()), 0.0, RING, true, ink(hue, 0.55))
+    }
+    for m in g.mines {
+        if m.arming > 0.0 { continue }
+        let beat = std.f32.fract(t * 1.6 + m.x)
+        flat(mut g.stage, m.x, m.y, g.track.floor(m.x, m.y) + 0.14, 1.1 + beat * 1.3, 0.0, RING, true, ink(0xff3020, (1.0 - beat) * 0.7))
+    }
+    // Where the player is, whenever that could be in doubt.
+    let me = g.cars[0]
+    let doubt: f32 = if g.phase == .Countdown { 1.0 } else if g.phase == .Racing && g.since < 1.0 { 1.0 - g.since } else { std.f32.min(me.shielded, 1.0) }
+    if doubt > 0.0 && me.wrecked <= 0.0 && g.phase != .Title {
+        flat(mut g.stage, me.x, me.y, g.poses[0].z + 0.15, 3.5, t * 0.9, MARKER, true, ink(0xffd35a, 0.95 * doubt))
+    }
+}
+
+fn glows(mut g: Game) {
+    let l = g.view.lens
+    let t = g.view.time
+    for i in 0..g.cars.len() {
+        let c = g.cars[i]
+        let z = g.poses[i].z + g.poses[i].air
+        if !c.burning || c.wrecked > 0.0 || !l.sees(c.x, c.y, z, 6.0) { continue }
+        let beat = 0.85 + 0.15 * std.f32.sin(t * 60.0 + i.to_f32())
+        for s in [-0.62f32, 0.62] {
+            let x = c.x - c.fx() * 2.9 + c.fy() * s
+            let y = c.y - c.fy() * 2.9 - c.fx() * s
+            facing(mut g.stage, l, x, y, z + 0.45, 0.75 * beat, t * 7.0 + s, FIRE, true, ink(0x9cc8ff, 0.95))
+            facing(mut g.stage, l, x - c.fx() * 0.8, y - c.fy() * 0.8, z + 0.45, 0.6 * beat, 0.0 - t * 9.0 + s, FIRE + 1, true, ink(0xffb060, 0.9))
+        }
+        flat(mut g.stage, c.x - c.fx() * 3.4, c.y - c.fy() * 3.4, z + 0.2, 3.2 * beat, 0.0, GLOW, true, ink(0x5a9cff, 0.55))
+    }
+    for r in g.rockets {
+        if !l.sees(r.x, r.y, r.z + 0.9, 6.0) { continue }
+        let bx = r.x - std.f32.sin(r.angle) * 1.35
+        let by = r.y - std.f32.cos(r.angle) * 1.35
+        facing(mut g.stage, l, bx, by, r.z + 0.95, 0.75, t * 11.0, FIRE, true, ink(0xffd090, 1.0))
+        facing(mut g.stage, l, bx, by, r.z + 0.95, 1.7, 0.0, GLOW, true, ink(0xff9a40, 0.7))
+        flat(mut g.stage, r.x, r.y, r.z + 0.2, 3.0, 0.0, GLOW, true, ink(0xff8a30, 0.35))
+    }
+    if g.phase == .Countdown {
+        // An arrow over the player's car while everyone waits.
+        let c = g.cars[0]
+        let up = g.poses[0].z + 3.9 + 0.25 * std.f32.sin(t * 5.0)
+        facing(mut g.stage, l, c.x, c.y, up, 0.75, std.f32.PI, CHEVRON, false, ink(0xffd035, 1.0))
+    }
+}
+
+/// Smoke and dust first, then everything that shines, so fire is never dulled by smoke drawn over it.
+fn puffs(mut g: Game) {
+    let l = g.view.lens
+    let me = g.cars[0]
+    for bright in 0..2u64 {
+        for k in 0..g.puffs.len() {
+            let p = g.puffs[k]
+            let shines = p.kind == .Fire || p.kind == .Spark || p.kind == .Ring
+            if shines != (bright == 1) || !l.sees(p.x, p.y, p.z + 1.0, p.size + 1.0) { continue }
+            let t = p.age / p.life
+            let turn = std.f32.fract(p.life * 37.7) * 6.0 + p.age * (std.f32.fract(p.life * 91.3) - 0.5) * 1.6
+            let cell = (std.f32.fract(p.life * 53.1) * 4.0).to_u64()
+            match p.kind {
+                .Dust => {
+                    // Dust stays low, so it never hides a car.
+                    let a = 0.55 * (1.0 - t) * std.f32.min(1.0, t * 9.0)
+                    flat(mut g.stage, p.x, p.y, p.z + 0.30 + t * 0.35, p.size * 0.85, turn, SMOKE + cell, false, ink(0xddb488, a))
+                }
+                .Smoke => {
+                    let near = std.f32.clamp((std.f32.hypot(p.x - me.x, p.y - me.y) - 1.5) / 3.5, 0.25, 1.0)
+                    let thick: f32 = if p.life > 0.79 && p.life < 0.81 { 0.34 } else { 0.62 }
+                    let a = thick * (1.0 - t) * std.f32.min(1.0, t * 12.0) * near
+                    facing(mut g.stage, l, p.x, p.y, p.z + 0.9 + p.age * 2.4, p.size, turn, SMOKE + cell, false, ink(if p.life > 0.7 { 0x6e6a66 } else { 0xd8d2c8 }, a))
+                }
+                .Fire => {
+                    let hot = blend(0xfff0c0, 0xff5a18, t)
+                    facing(mut g.stage, l, p.x, p.y, p.z + 0.7 + p.age * 2.2, p.size * 1.15, turn, FIRE + cell % 2, true, ink(hot, (1.0 - t) * 1.0))
+                }
+                .Spark => {
+                    let z = 0.8 + p.age * 7.0 - p.age * p.age * 14.0
+                    facing(mut g.stage, l, p.x, p.y, p.z + std.f32.max(z, 0.15), 0.12 + p.size, turn, STAR, true, ink(0xffd890, 1.0 - t * t))
+                }
+                .Mud => {
+                    let z = 0.25 + p.age * 3.4 - p.age * p.age * 9.0
+                    facing(mut g.stage, l, p.x, p.y, p.z + std.f32.max(z, 0.06), p.size, turn, SMOKE + cell, false, ink(0x24140b, 0.95 * std.f32.min(1.0, (1.0 - t) * 3.0)))
+                }
+                .Spray => {
+                    // White water: up, out, and down again.
+                    let z = 0.30 + p.age * 5.2 - p.age * p.age * 8.5
+                    facing(mut g.stage, l, p.x, p.y, p.z + std.f32.max(z, 0.10), p.size, turn, SMOKE + cell, false, ink(0xeaf3f2, 0.62 * (1.0 - t) * std.f32.min(1.0, t * 14.0)))
+                }
+                .Ring => {
+                    flat(mut g.stage, p.x, p.y, p.z + 0.35, p.size, 0.0, RING, true, ink(0xffe2b0, (1.0 - t) * 0.8))
+                    if p.life > 0.35 { facing(mut g.stage, l, p.x, p.y, p.z + 1.2, 5.2, 0.0, GLOW, true, ink(0xff9a40, (1.0 - t) * 0.9)) }
+                }
+            }
+        }
+    }
+}
+
+pub fn Game.draw(mut g: Game) {
+    g.stage.clear()
+    g.view.aim(g.poses[0].z)
+    light_up(mut g)
+    land(mut g)
+    cars(mut g)
+    herd(mut g)
+    fair(mut g)
+    eagle(mut g)
+    loot(mut g)
+    marks(mut g)
+    puffs(mut g)
+    glows(mut g)
+    g.stage.world_end = g.stage.loose.len()
+    hud(mut g)
+    g.stage.finish()
+}

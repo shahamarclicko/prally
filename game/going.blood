@@ -1,0 +1,76 @@
+/// The going: where the road is mud, stone or water, and how far from its middle a car can get.
+namespace prally
+
+/// Muddy stretches: from a point of `CONTROL` and some nodes past it, to another, and which lane stays firm: -1 left, 1 right.
+const MUDS: [(u64, i64, u64, i64, f32); 3] = [(9, -3, 10, 4, 1.0), (24, 6, 26, -2, -1.0), (26, 3, 27, 5, 1.0)]
+
+/// How deep the mud is, from 0 to 1, `at` nodes from the start and `side` metres right of the middle.
+pub fn Track.mud(t: Track, at: f32, side: f32) -> f32 {
+    for m in MUDS {
+        let a = (t.knots[m.0].to_i64() + m.1).to_f32()
+        let b = (t.knots[m.2].to_i64() + m.3).to_f32()
+        if at < a || at > b { continue }
+        let along = std.f32.smoothstep(a, a + 2.5, at) * (1.0 - std.f32.smoothstep(b - 2.5, b, at))
+        // The firm lane winds a little, and the mud lies in lumps.
+        let edge = side * m.4 + (hills(at * 0.40, 9.0, 51) - 0.5) * 3.0
+        let lumps = hills(at * 0.62, side * 0.30, 53)
+        return std.f32.clamp(along * (1.0 - std.f32.smoothstep(0.0 - 0.4, 1.8, edge)) * (0.70 + lumps * 0.65), 0.0, 1.0) * (1.0 - std.f32.smoothstep(6.4, 8.4, std.f32.abs(side)))
+    }
+    0.0
+}
+
+/// How deep a car stands in the river, in metres. Only the crossing is shallow enough to drive through.
+pub fn Track.depth(t: Track, node: u64, x: f32, y: f32) -> f32 {
+    let f = t.knots[AT_FORD]
+    if node + 5 < f || node > f + 5 { return 0.0 }
+    std.f32.max(0.0, RIVER_Z - t.ground(x, y))
+}
+
+/// How far left and right of the middle the best line may run at node i, so that it keeps to the firm side of the mud.
+fn Track.lanes(t: Track, i: u64, room: f32) -> (f32, f32) {
+    for m in MUDS {
+        let a = t.knots[m.0].to_i64() + m.1
+        let b = t.knots[m.2].to_i64() + m.3
+        let k = i.to_i64()
+        if k >= a && k <= b { return if m.4 > 0.0 { (2.3, room) } else { (0.0 - room, -2.3) } }
+    }
+    (0.0 - room, room)
+}
+
+/// Puts a car back if it is further from the road than the fences and barriers allow, and takes away its speed outwards.
+/// Whatever pushed it, a crash, a mine or another car, nothing gets past this.
+fn keep_in(mut g: Game, i: u64, node: u64) {
+    let c = g.cars[i]
+    let here = g.track.nodes[node]
+    let side = g.track.side(node, c.x, c.y)
+    let e = g.track.edge[node]
+    let over = std.f32.abs(side) - (if side < 0.0 { e.0 } else { e.1 })
+    if over <= 0.0 { return }
+    let home: f32 = if side > 0.0 { -1.0 } else { 1.0 }
+    g.cars[i].x += here.ty * home * over
+    g.cars[i].y -= here.tx * home * over
+    let out = (c.vx * here.ty - c.vy * here.tx) * home
+    if out < 0.0 {
+        g.cars[i].vx -= here.ty * home * out
+        g.cars[i].vy += here.tx * home * out
+    }
+}
+
+/// How stony the road is, from 0 to 1: bare rock and gravel up the pass and down through the boulders.
+pub fn Track.stony(t: Track, at: f32) -> f32 {
+    let one = std.f32.smoothstep(t.knots[2].to_f32(), t.knots[3].to_f32(), at) * (1.0 - std.f32.smoothstep(t.knots[5].to_f32(), t.knots[6].to_f32() + 3.0, at))
+    let two = std.f32.smoothstep(t.knots[20].to_f32() - 4.0, t.knots[21].to_f32(), at) * (1.0 - std.f32.smoothstep(t.knots[23].to_f32() - 2.0, t.knots[24].to_f32(), at))
+    std.f32.max(one, two * 0.6)
+}
+
+/// The colour of its earth at the points of `CONTROL`: 0 dark and red, 0.5 brown clay, 1 pale sand.
+const EARTH: [f32; 32] = [0.5, 0.5, 0.5, 0.6, 0.7, 0.6, 0.3, 0.05, 0.05, 0.2, 0.3, 0.7, 0.85, 0.9, 1.0, 1.0, 0.95, 0.9, 0.9, 0.7, 0.2, 0.0, 0.0, 0.1, 0.2, 0.4, 0.6, 0.6, 0.75, 0.8, 0.7, 0.55]
+
+pub fn Track.tone(t: Track, at: f32) -> f32 {
+    for k in 0..32u64 {
+        let a = t.knots[k].to_f32()
+        let b = if k == 31 { t.nodes.len().to_f32() } else { t.knots[k + 1].to_f32() }
+        if at >= a && at <= b { return std.f32.lerp(EARTH[k], EARTH[(k + 1) % 32], std.f32.smoothstep(0.0, 1.0, (at - a) / (b - a))) }
+    }
+    0.5
+}

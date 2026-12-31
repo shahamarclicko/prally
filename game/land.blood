@@ -1,0 +1,411 @@
+/// The lie of the land: how high the ground is anywhere, the mesh that shows it, and a map the ground's paint reads.
+/// The road climbs and falls along the lap. Beyond its edge the land goes its own way, up a hill or down into a valley.
+namespace prally
+
+/// The part of the world that exists, in metres.
+pub const LAND_X: f32 = -80.0
+pub const LAND_Y: f32 = -152.0
+pub const LAND_W: f32 = 520.0
+pub const LAND_H: f32 = 416.0
+/// The ground map has a dot every half metre.
+pub const MAP_W: u64 = 1040
+pub const MAP_H: u64 = 832
+const CELL: f32 = 8.0
+const CELLS_X: u64 = 65
+const CELLS_Y: u64 = 52
+const GAP: f32 = 2.0
+const RIBBON: f32 = 10.0
+const ACROSS: [f32; 26] = [-10.0, -9.3, -8.6, -7.9, -7.2, -6.5, -5.4, -4.2, -3.1, -2.3, -1.7, -1.1, -0.4, 0.4, 1.1, 1.7, 2.3, 3.1, 4.2, 5.4, 6.5, 7.2, 7.9, 8.6, 9.3, 10.0]
+
+/// Which stretches of road could be nearest to each 8 metre square, so finding the road never searches all of it.
+pub struct Near { from: Vec<u32>, list: Vec<u32> }
+
+/// The road as seen from a point: distance to its middle, which stretch, and how far along that stretch from 0 to 1.
+@derive(Copy)
+pub struct Spot { away: f32, node: u64, part: f32 }
+
+fn stretch(nodes: Vec<Node>, i: u64, x: f32, y: f32) -> (f32, f32) {
+    let a = nodes[i]
+    let b = nodes[(i + 1) % nodes.len()]
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t = std.f32.clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+    let ex = a.x + dx * t - x
+    let ey = a.y + dy * t - y
+    (ex * ex + ey * ey, t)
+}
+
+pub fn Near.new(nodes: Vec<Node>) -> Near {
+    let from: Vec<u32> = []
+    let list: Vec<u32> = []
+    let reach = CELL * 1.5
+    for j in 0..CELLS_Y {
+        for i in 0..CELLS_X {
+            let x = LAND_X + (i.to_f32() + 0.5) * CELL
+            let y = LAND_Y + (j.to_f32() + 0.5) * CELL
+            from.push(list.len().to_u32())
+            let best: f32 = 1.0e12
+            for k in 0..nodes.len() { best = std.f32.min(best, stretch(nodes, k, x, y).0) }
+            let far = std.f32.sqrt(best) + reach
+            for k in 0..nodes.len() {
+                if stretch(nodes, k, x, y).0 <= far * far { list.push(k.to_u32()) }
+            }
+        }
+    }
+    from.push(list.len().to_u32())
+    Near { from: move from, list: move list }
+}
+
+pub fn Track.spot(t: Track, x: f32, y: f32) -> Spot {
+    let i = std.num.min(((x - LAND_X) / CELL).to_u64(), CELLS_X - 1)
+    let j = std.num.min(((y - LAND_Y) / CELL).to_u64(), CELLS_Y - 1)
+    let c = j * CELLS_X + i
+    let out = Spot { away: 1.0e12, node: 0, part: 0.0 }
+    for k in t.near.from[c]..t.near.from[c + 1] {
+        let n = t.near.list[k.to_u64()].to_u64()
+        let d = stretch(t.nodes, n, x, y)
+        if d.0 < out.away { out = Spot { away: d.0, node: n, part: d.1 } }
+    }
+    out.away = std.f32.sqrt(out.away)
+    out
+}
+
+/// Repeatable noise at whole numbers, from 0 to 1.
+@overflow(wrap)
+fn pip(x: i32, y: i32, seed: u32) -> f32 {
+    let h: u32 = x.to_u32() * 374761393 + y.to_u32() * 668265263 + seed * 2246822519
+    h = (h ^ (h >> 13)) * 1274126177
+    ((h ^ (h >> 16)) & 0xffff).to_f32() / 65535.0
+}
+
+/// Smooth hills from 0 to 1, one hill or dip about every 1 unit.
+pub fn hills(x: f32, y: f32, seed: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let u = x - fx
+    let v = y - fy
+    let su = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let sv = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    let a = std.f32.lerp(pip(i, j, seed), pip(i + 1, j, seed), su)
+    let b = std.f32.lerp(pip(i, j + 1, seed), pip(i + 1, j + 1, seed), su)
+    std.f32.lerp(a, b, sv)
+}
+
+fn bump(x: f32, middle: f32, wide: f32) -> f32 {
+    let t = (x - middle) / wide
+    std.f32.exp(0.0 - t * t)
+}
+
+/// Hills and valleys on top of the general lie of the land: middle, radius and height.
+const SHAPES: [(f32, f32, f32, f32); 6] = [
+    (14.0, 222.0, 36.0, 8.0), (70.0, 238.0, 40.0, 12.0), (134.0, 212.0, 32.0, 8.0), (346.0, 70.0, 22.0, 4.0), (404.0, 116.0, 30.0, -3.0), (62.0, 150.0, 26.0, -1.5),
+]
+
+/// Where the land falls away beside the road: from a point of `CONTROL` and some nodes past it to another, on which side
+/// (1 right, -1 left), and how high the land lies at the foot of the slope. The pass has its valley, the hill its view.
+const FALLS: [(u64, i64, u64, i64, f32, f32); 5] = [
+    (2, 7, 7, 3, 1.0, 0.2), (16, -2, 19, 2, -1.0, 2.2), (20, -2, 22, -2, -1.0, -0.2), (22, 2, 23, 4, 1.0, -0.7), (6, 1, 7, -10, -1.0, 1.4),
+]
+
+/// Works out how high the country lies in general, from the heights of the road: the nearer a stretch, the more it counts.
+fn lay_out(mut t: Track) {
+    let known: Vec<(f32, f32, f32)> = []
+    for k in 0..(t.nodes.len() / 2) { known.push((t.nodes[k * 2].x, t.nodes[k * 2].y, t.nodes[k * 2].z)) }
+    for f in FALLS {
+        let i = t.knot(f.0, f.1)
+        let last = t.knot(f.2, f.3)
+        let k = i
+        while k <= last {
+            // The foot comes closer and lies lower towards the middle of the stretch.
+            let near = std.f32.min((k - i).to_f32(), (last - k).to_f32())
+            let part = std.f32.smoothstep(0.0, 7.0, near)
+            for off in [17.0f32, 25.0, 33.0] {
+                let p = t.at(k, f.4 * off)
+                known.push((p.0, p.1, std.f32.lerp(t.nodes[k].z, std.f32.min(f.5, t.nodes[k].z), part)))
+            }
+            k += 2
+        }
+    }
+    for j in 0..(CELLS_Y + 1) {
+        for i in 0..(CELLS_X + 1) {
+            let x = LAND_X + i.to_f32() * CELL
+            let y = LAND_Y + j.to_f32() * CELL
+            let sum: f32 = 0.0
+            let all: f32 = 0.0
+            for n in known {
+                let d = (n.0 - x) * (n.0 - x) + (n.1 - y) * (n.1 - y) + 24.0
+                let w = 1.0 / (d * d)
+                sum += w * n.2
+                all += w
+            }
+            t.lay.push(sum / all)
+        }
+    }
+    for _ in 0..t.nodes.len() { t.edge.push((LIMIT, LIMIT)) }
+}
+
+/// How high the land would lie if there were no road.
+fn Track.wild(t: Track, x: f32, y: f32) -> f32 {
+    let u = std.f32.clamp((x - LAND_X) / CELL, 0.0, CELLS_X.to_f32() - 0.001)
+    let v = std.f32.clamp((y - LAND_Y) / CELL, 0.0, CELLS_Y.to_f32() - 0.001)
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let k = j * (CELLS_X + 1) + i
+    let fu = std.f32.smoothstep(0.0, 1.0, u - i.to_f32())
+    let fv = std.f32.smoothstep(0.0, 1.0, v - j.to_f32())
+    let z = std.f32.lerp(std.f32.lerp(t.lay[k], t.lay[k + 1], fu), std.f32.lerp(t.lay[k + CELLS_X + 1], t.lay[k + CELLS_X + 2], fu), fv)
+    for q in SHAPES {
+        let d = ((x - q.0) * (x - q.0) + (y - q.1) * (y - q.1)) / (q.2 * q.2)
+        if d < 6.0 { z += q.3 * std.f32.exp(0.0 - d) }
+    }
+    z += std.f32.smoothstep(0.38, 0.86, hills(x * 0.021 + 3.0, y * 0.021, 7)) * 2.4 + (hills(x * 0.09, y * 0.09, 11) - 0.5) * 1.3
+    // The river has worn itself a valley.
+    std.f32.lerp(0.35 + (hills(x * 0.09, y * 0.09, 11) - 0.5) * 0.8, z, std.f32.smoothstep(12.0, 44.0, t.river.away(x, y)))
+}
+
+/// The height of the ground at a point whose nearest stretch of road is known.
+fn Track.lie(t: Track, x: f32, y: f32, s: Spot) -> f32 {
+    let away = s.away
+    let z = std.f32.lerp(t.nodes[s.node].z, t.nodes[(s.node + 1) % t.nodes.len()].z, s.part) + 0.09 * (1.0 - std.f32.min(away / 6.5, 1.0) * std.f32.min(away / 6.5, 1.0))
+    // Two wheel ruts each side of the middle, a lip of thrown earth, then a ditch. The river has washed them out.
+    let washed = std.f32.smoothstep(12.0, 26.0, std.f32.hypot(x - CONTROL[AT_FORD].0, y - CONTROL[AT_FORD].1))
+    z -= (0.085 * bump(away, 1.55, 0.42) + 0.05 * bump(away, 3.5, 0.5)) * washed
+    z += (0.20 * bump(away, 7.3, 0.65) - 0.42 * bump(away, 9.0, 0.95)) * washed
+    if away > 6.0 {
+        z += (hills(x * 0.55, y * 0.55, 5) - 0.5) * 0.34 * std.f32.smoothstep(6.0, 9.0, away)
+        if away > 8.4 {
+            // Down is steeper than up.
+            let far = t.wild(x, y)
+            let steep = std.f32.smoothstep(0.5, 4.0, z - far)
+            z = std.f32.lerp(z, far, std.f32.smoothstep(8.4, std.f32.lerp(18.0, 15.0, steep), away))
+        }
+    }
+    // Fields are level and ponds are bowls. Neither may bend the road.
+    let beside = std.f32.smoothstep(8.6, 12.0, away)
+    for p in t.patches {
+        let dx = x - p.x
+        let dy = y - p.y
+        let near = std.f32.max(p.w, p.h) * 1.5 + 9.0
+        if std.f32.abs(dx) > near || std.f32.abs(dy) > near { continue }
+        let ts = std.f32.sin(p.turn)
+        let tc = std.f32.cos(p.turn)
+        let u = std.f32.abs(dx * tc - dy * ts) / p.w
+        let v = std.f32.abs(dx * ts + dy * tc) / p.h
+        match p.kind {
+            .Paddy => {
+                let edge = std.f32.max((u - 1.0) * p.w, (v - 1.0) * p.h)
+                let part = std.f32.max(std.f32.smoothstep(1.4, 8.0, edge), 1.0 - beside)
+                z = std.f32.lerp(p.z - 0.30, z, part)
+            }
+            .Pond => {
+                let r = std.f32.hypot(u, v) + (hills(x * 0.16, y * 0.16, 17) - 0.5) * 0.5
+                z = std.f32.lerp(p.z - 1.5, z, std.f32.max(std.f32.smoothstep(0.62, 1.40, r), 1.0 - beside))
+            }
+        }
+    }
+    let r = t.river.away(x, y)
+    if r < 17.0 {
+        let c = bank(x, y, r)
+        // It runs freely under the bridge. Everywhere else the road holds its ground.
+        if std.f32.hypot(x - CONTROL[AT_BRIDGE].0, y - CONTROL[AT_BRIDGE].1) > 27.0 { c = std.f32.max(c, 1.0 - std.f32.smoothstep(7.4, 11.6, away)) }
+        z = std.f32.lerp(bottom(x, y), z, c)
+    }
+    z
+}
+
+/// The height of the ground anywhere.
+pub fn Track.ground(t: Track, x: f32, y: f32) -> f32 { t.lie(x, y, t.spot(x, y)) }
+
+fn pack_normal(x: f32, y: f32, z: f32) -> u32 {
+    let a = (std.f32.round(x * 127.0).to_i32().to_u32()) & 255
+    let b = (std.f32.round(y * 127.0).to_i32().to_u32()) & 255
+    let c = (std.f32.round(z * 127.0).to_i32().to_u32()) & 255
+    a | (b << 8) | (c << 16)
+}
+
+fn pack_uv(u: f32, v: f32) -> u32 {
+    let a = (std.f32.clamp(u, 0.0, 1.0) * 65535.0).to_u32()
+    let b = (std.f32.clamp(v, 0.0, 1.0) * 65535.0).to_u32()
+    a | (b << 16)
+}
+
+/// The middle of the road between nodes, along a smooth curve: place and direction.
+pub fn Track.along(t: Track, i: u64, part: f32) -> (f32, f32, f32, f32) {
+    let n = t.nodes.len()
+    let a = t.nodes[(i + n - 1) % n]
+    let b = t.nodes[i % n]
+    let c = t.nodes[(i + 1) % n]
+    let d = t.nodes[(i + 2) % n]
+    let x = curve(a.x, b.x, c.x, d.x, part)
+    let y = curve(a.y, b.y, c.y, d.y, part)
+    let e: f32 = 0.05
+    let dx = curve(a.x, b.x, c.x, d.x, part + e) - curve(a.x, b.x, c.x, d.x, part - e)
+    let dy = curve(a.y, b.y, c.y, d.y, part + e) - curve(a.y, b.y, c.y, d.y, part - e)
+    let len = std.f32.hypot(dx, dy)
+    (x, y, dx / len, dy / len)
+}
+
+/// How near the ground is to the water of a pond: 1 at its bed, 0 from half a metre above.
+fn Track.by_pond(t: Track, x: f32, y: f32, z: f32) -> f32 {
+    for p in t.patches {
+        if p.kind == .Pond && std.f32.hypot(x - p.x, y - p.y) < std.f32.max(p.w, p.h) * 1.7 { return 1.0 - std.f32.smoothstep(-0.10, 0.55, z - p.z) }
+    }
+    0.0
+}
+
+/// A piece of ground that can be skipped when it is off screen.
+@derive(Copy)
+pub struct Tile { x: f32, y: f32, z: f32, r: f32, first: u32, count: u32, wet: bool }
+
+pub struct Land { corners: Vec<Corner>, order: Vec<u32>, tiles: Vec<Tile> }
+
+fn Track.corner(t: Track, x: f32, y: f32, s: Spot, dip: f32, uv: u32, c: u32) -> Corner {
+    let e: f32 = 0.35
+    let z = t.lie(x, y, s)
+    let zx = t.ground(x + e, y) - t.ground(x - e, y)
+    let zy = t.ground(x, y + e) - t.ground(x, y - e)
+    let len = std.f32.sqrt(zx * zx + zy * zy + 4.0 * e * e)
+    Corner { x, y, z: z - dip, n: pack_normal(0.0 - zx / len, 0.0 - zy / len, 2.0 * e / len), uv, c }
+}
+
+/// Four marks from 0 to 1.
+fn byte(v: f32) -> u32 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+fn pack_marks(r: f32, g: f32, b: f32, a: f32) -> u32 { byte(r) | (byte(g) << 8) | (byte(b) << 16) | (byte(a) << 24) }
+
+pub fn Land.new(t: Track) -> Land {
+    let l = Land { corners: Vec.with_capacity<Corner>(125000), order: Vec.with_capacity<u32>(640000), tiles: [] }
+    // The road and its verges: rows across it, about a metre apart, fine enough to show ruts and ditches.
+    let n = t.nodes.len()
+    let cols = ACROSS.len()
+    let rows = n * 4
+    for k in 0..(rows + 1) {
+        let m = t.along((k / 4) % n, (k % 4).to_f32() * 0.25)
+        for s in ACROSS {
+            let x = m.0 + m.3 * s
+            let y = m.1 - m.2 * s
+            // Marks: that this is road and how pale its earth is, how muddy, how stony, and the open sky.
+            let at = (k % rows).to_f32() * 0.25
+            l.corners.push(t.corner(x, y, Spot { away: std.f32.abs(s), node: (k / 4) % n, part: (k % 4).to_f32() * 0.25 }, 0.0, pack_uv(s / 24.0 + 0.5, k.to_f32() / rows.to_f32()), pack_marks(0.5 + 0.5 * t.tone(at), t.mud(at, s), t.stony(at), 1.0)))
+        }
+    }
+    let step: u64 = 12
+    let k: u64 = 0
+    while k < rows {
+        let first = l.order.len()
+        let last = std.num.min(k + step, rows)
+        for r in k..last {
+            for c in 0..(cols - 1) {
+                let a = (r * cols + c).to_u32()
+                let b = a + 1
+                let d = a + cols.to_u32()
+                let e = d + 1
+                l.order.push(a)
+                l.order.push(b)
+                l.order.push(e)
+                l.order.push(a)
+                l.order.push(e)
+                l.order.push(d)
+            }
+        }
+        let mid = t.along(((k + last) / 8) % n, 0.0)
+        l.tiles.push(Tile { x: mid.0, y: mid.1, z: t.nodes[((k + last) / 8) % n].z, r: 14.0, first: first.to_u32(), count: (l.order.len() - first).to_u32(), wet: false })
+        k = last
+    }
+    // Everything else: a plain grid, tucked under the road's edge and left out where the road covers it.
+    let w = (LAND_W / GAP).to_u64()
+    let h = (LAND_H / GAP).to_u64()
+    let base = l.corners.len().to_u32()
+    let aways: Vec<f32> = Vec.with_capacity<f32>((w + 1) * (h + 1))
+    for j in 0..(h + 1) {
+        for i in 0..(w + 1) {
+            let x = LAND_X + i.to_f32() * GAP
+            let y = LAND_Y + j.to_f32() * GAP
+            let s = t.spot(x, y)
+            aways.push(s.away)
+            let dip = 0.35 * (1.0 - std.f32.smoothstep(8.2, 10.2, s.away))
+            let q = t.corner(x, y, s, dip, 0, 0)
+            q.c = pack_marks(0.0, 0.0, t.by_pond(x, y, q.z), 1.0)
+            l.corners.push(q)
+        }
+    }
+    let block: u64 = 13
+    for bj in 0..(h / block) {
+        for bi in 0..((w + block - 1) / block) {
+            let first = l.order.len()
+            let low: f32 = 1.0e9
+            let high: f32 = -1.0e9
+            for j in (bj * block)..std.num.min((bj + 1) * block, h) {
+                for i in (bi * block)..std.num.min((bi + 1) * block, w) {
+                    let a = j * (w + 1) + i
+                    let far = std.f32.max(std.f32.max(aways[a], aways[a + 1]), std.f32.max(aways[a + w + 1], aways[a + w + 2]))
+                    if far < 8.4 { continue }
+                    let v = base + a.to_u32()
+                    let up = v + (w + 1).to_u32()
+                    low = std.f32.min(low, l.corners[v.to_u64()].z)
+                    high = std.f32.max(high, l.corners[v.to_u64()].z)
+                    l.order.push(v)
+                    l.order.push(v + 1)
+                    l.order.push(up + 1)
+                    l.order.push(v)
+                    l.order.push(up + 1)
+                    l.order.push(up)
+                }
+            }
+            let count = l.order.len() - first
+            if count == 0 { continue }
+            let half = block.to_f32() * GAP * 0.5
+            l.tiles.push(Tile { x: LAND_X + bi.to_f32() * block.to_f32() * GAP + half, y: LAND_Y + bj.to_f32() * block.to_f32() * GAP + half, z: (low + high) * 0.5, r: std.f32.hypot(half * 1.5, (high - low) * 0.5), first: first.to_u32(), count: count.to_u32(), wet: false })
+        }
+    }
+    flood(mut l, t)
+    l
+}
+
+/// The ground map: distance to the road, shade under things, damp and dryness, one byte each.
+pub fn Track.paint_map(t: Track) -> Vec<u8> {
+    let shade: Vec<f32> = Vec.filled(MAP_W * MAP_H, 1.0)
+    for p in t.props {
+        let r = p.shade
+        if r <= 0.0 { continue }
+        let i0 = ((p.x - r - LAND_X) * 2.0).to_u64()
+        let j0 = ((p.y - r - LAND_Y) * 2.0).to_u64()
+        for j in j0..std.num.min(j0 + (r * 4.0).to_u64() + 2, MAP_H) {
+            for i in i0..std.num.min(i0 + (r * 4.0).to_u64() + 2, MAP_W) {
+                let x = LAND_X + (i.to_f32() + 0.5) * 0.5
+                let y = LAND_Y + (j.to_f32() + 0.5) * 0.5
+                let d = std.f32.hypot(x - p.x, y - p.y) / r
+                if d < 1.0 { shade[j * MAP_W + i] *= 1.0 - p.dark * (1.0 - d * d) * (1.0 - d * d) }
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(MAP_W * MAP_H * 4)
+    for j in 0..MAP_H {
+        for i in 0..MAP_W {
+            let x = LAND_X + (i.to_f32() + 0.5) * 0.5
+            let y = LAND_Y + (j.to_f32() + 0.5) * 0.5
+            let away = t.spot(x, y).away
+            // Under the bridge there is no road, only the banks of the river.
+            if std.f32.abs(x - CONTROL[AT_BRIDGE].0) < SPAN - 1.0 && std.f32.abs(y - CONTROL[AT_BRIDGE].1) < 14.0 { away = std.f32.max(away, 11.0) }
+            // Bare earth around the fields, as worn as the edge of the road.
+            for p in t.patches {
+                let near = std.f32.max(p.w, p.h) * 1.5 + 4.0
+                if p.kind != .Paddy || std.f32.abs(x - p.x) > near || std.f32.abs(y - p.y) > near { continue }
+                let s = std.f32.sin(p.turn)
+                let c = std.f32.cos(p.turn)
+                let edge = std.f32.max(std.f32.abs((x - p.x) * c - (y - p.y) * s) - p.w, std.f32.abs((x - p.x) * s + (y - p.y) * c) - p.h)
+                away = std.f32.min(away, 7.8 + std.f32.max(edge - 0.9, 0.0) * 0.8)
+            }
+            let damp = std.f32.smoothstep(0.52, 0.80, hills(x * 0.085, y * 0.085, 23) * 0.62 + hills(x * 0.27, y * 0.27, 29) * 0.38)
+            let dry = std.f32.smoothstep(0.30, 0.72, hills(x * 0.035, y * 0.035, 31) * 0.7 + hills(x * 0.13, y * 0.13, 37) * 0.3)
+            // Grass is worn thin beside the road.
+            dry = std.f32.max(dry, (1.0 - std.f32.smoothstep(8.0, 15.0, away)) * 0.55)
+            out.push((std.f32.min(away / 24.0, 1.0) * 255.0).to_u8())
+            out.push((std.f32.clamp(shade[j * MAP_W + i], 0.0, 1.0) * 255.0).to_u8())
+            out.push((damp * 255.0).to_u8())
+            out.push((dry * 255.0).to_u8())
+        }
+    }
+    out
+}

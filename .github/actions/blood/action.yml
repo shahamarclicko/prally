@@ -1,0 +1,10 @@
+name: Install Blood
+description: Installs the version of the Blood compiler that Prally is pinned to.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsSL --retry 5 https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.28
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

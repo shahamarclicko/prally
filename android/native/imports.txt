@@ -1,0 +1,15 @@
+# Every system function the game's library may use, by the Android library that has it. All are in Android 9.
+# A name missing here stops the build, so nothing new slips in unnoticed. A leading * marks a variable.
+libc: __cxa_atexit __cxa_finalize __errno __register_atfork _exit _longjmp _setjmp abort calloc close dprintf *environ
+libc: fcntl free fstat getauxval getpagesize getpid getppid madvise malloc memchr memcmp memcpy memmove memset mmap
+libc: mprotect munmap nanosleep open posix_memalign pthread_getspecific pthread_key_create pthread_once pthread_self
+libc: pread pthread_setspecific read realloc sched_yield snprintf strlen syscall write
+libdl: dlerror dlsym
+libm: fmodf
+libGLESv3: glBufferSubData glTexSubImage2D
+libaaudio: AAudio_createStreamBuilder AAudioStreamBuilder_delete AAudioStreamBuilder_openStream
+libaaudio: AAudioStreamBuilder_setBufferCapacityInFrames AAudioStreamBuilder_setChannelCount AAudioStreamBuilder_setFormat
+libaaudio: AAudioStreamBuilder_setPerformanceMode AAudioStreamBuilder_setUsage AAudioStream_close
+libaaudio: AAudioStream_getBufferCapacityInFrames AAudioStream_getFramesPerBurst AAudioStream_getSampleRate
+libaaudio: AAudioStream_getXRunCount AAudioStream_requestStart AAudioStream_requestStop
+libaaudio: AAudioStream_setBufferSizeInFrames AAudioStream_write

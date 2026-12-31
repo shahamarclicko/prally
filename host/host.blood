@@ -1,0 +1,184 @@
+/// The functions a phone app calls. An app opens one game and keeps its number. It copies the ground once, then every
+/// frame calls `prally_frame` and `prally_lists` and draws what the lists say. Nothing here knows which phone it is on.
+namespace prallyhost
+
+@export("prally_open")
+pub fn open() -> u64 { std.hot.box_new<prally.Game>(prally.Game.new()) }
+
+@export("prally_close")
+pub fn close(game: u64) -> bool { std.hot.try_box_drop<prally.Game>(game) }
+
+/// Copies the ground: its corners, the order to draw them in, and the map its paint reads (1040 by 832 dots of 4 bytes).
+/// Returns how many corners there are, with the length of the order in the upper half. Call it once, after `prally_open`.
+@export("prally_ground")
+pub fn ground(game: u64, mut corners: [prally.Corner], mut order: [u32], mut map: [u8]) -> u64 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let l = g.lay_ground()
+    let a = std.slice.copy_from(mut corners, l.corners.view_of())
+    let b = std.slice.copy_from(mut order, l.order.view_of())
+    let m = g.track.paint_map()
+    let _ = std.slice.copy_from(mut map, m.view_of())
+    std.hot.box_put<prally.Game>(game, move g)
+    a | (b << 32)
+}
+
+/// Screen size and the safe margins at the top and bottom, all in points.
+@export("prally_resize")
+pub fn resize(game: u64, width: f32, height: f32, top: f32, bottom: f32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.resize(width, height, top, bottom)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// `phase` is 0 when a finger lands, 1 when it moves, 2 when it lifts. `x` and `y` are points from the top left.
+@export("prally_touch")
+pub fn touch(game: u64, finger: u32, phase: u32, x: f32, y: f32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.touch(finger, phase, x, y)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// Keyboard: 0 left, 1 right, 2 brake, 3 rocket, 4 mine, 5 turbo, 6 start, 7 camera, 8 pause, 9 music, 10 sound.
+@export("prally_key")
+pub fn key(game: u64, code: u32, down: u32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.key(code, down != 0)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// Lets go of every finger and key. Call it when the app leaves the screen.
+@export("prally_let_go")
+pub fn let_go(game: u64) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.let_go()
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// Moves the game on by `seconds` and sets the stage for the new picture.
+@export("prally_frame")
+pub fn frame(game: u64, seconds: f32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.step(seconds)
+    g.draw()
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// Copies the picture `prally_frame` made: 64 numbers of light, the drawing orders, the models placed and the loose corners.
+/// `counts` receives how many of the last three there are.
+@export("prally_lists")
+pub fn lists(game: u64, mut light: [f32], mut batches: [prally.Batch], mut things: [prally.Thing], mut loose: [prally.Loose], mut counts: [u32]) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    for i in 0..std.num.min(light.len(), 64) { light[i] = g.stage.light[i] }
+    let n: [u64; 3] = [std.slice.copy_from(mut batches, g.stage.batches.view_of()), std.slice.copy_from(mut things, g.stage.things.view_of()), std.slice.copy_from(mut loose, g.stage.loose.view_of())]
+    for i in 0..std.num.min(counts.len(), 3) { counts[i] = n[i].to_u32() }
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// How hard to buzz the phone now, 0 to 1. Reading it clears it.
+@export("prally_buzz")
+pub fn buzz(game: u64) -> f32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0.0 }
+    let strength = g.buzz
+    g.buzz = 0.0
+    std.hot.box_put<prally.Game>(game, move g)
+    strength
+}
+
+/// The player's choices in one number, for the app to keep between visits: 1 north up, 2 no music, 4 no sound effects.
+@export("prally_choices")
+pub fn choices(game: u64) -> u32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let bits = g.choices()
+    std.hot.box_put<prally.Game>(game, move g)
+    bits
+}
+
+/// Gives back the choices kept from last time. Call it once, after `prally_open`.
+@export("prally_choose")
+pub fn choose(game: u64, bits: u32) {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return }
+    g.choose(bits)
+    std.hot.box_put<prally.Game>(game, move g)
+}
+
+/// For an app with a mixer of its own, such as the browser. Copies what began to sound since the last call into `cues` and
+/// returns how many there are; `drones` receives the sounds that go on; `tune` which tune, how loud and how fast.
+@export("prally_hear")
+pub fn hear(game: u64, mut cues: [prally.Cue], mut drones: [prally.Drone], mut tune: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<prally.Game>(game) else { return 0 }
+    let n = std.slice.copy_from(mut cues, g.ears.cues.view_of())
+    g.ears.cues.clear()
+    for i in 0..std.num.min(drones.len(), prally.DRONES) { drones[i] = g.ears.drones[i] }
+    let now: [f32; 3] = [g.ears.tune.to_f32(), g.ears.tune_loud, g.ears.tune_pitch]
+    for i in 0..std.num.min(tune.len(), 3) { tune[i] = now[i] }
+    std.hot.box_put<prally.Game>(game, move g)
+    n.to_u32()
+}
+
+/// How many samples recording `sound` has, plus 2 to the 31st if it goes round and round. 0 when there is no such number.
+@export("prally_sound")
+pub fn sound(sound: u32) -> u32 {
+    if sound.to_u64() >= prally.SOUND_COUNT { return 0 }
+    let s = prally.SOUNDS[sound.to_u64()]
+    s.1 | (if s.2 { 0x80000000u32 } else { 0 })
+}
+
+/// How many samples tune `k` has: 0 the race, 1 the title. After that many it begins again.
+@export("prally_tune")
+pub fn tune(k: u32) -> u32 { if k < 2 { prally.TUNES[(k * 2).to_u64()].1 } else { 0 } }
+
+/// Which recording drone `k` plays.
+@export("prally_drone")
+pub fn drone(k: u32) -> u32 { if k.to_u64() < prally.DRONES { prally.DRONE_SOUNDS[k.to_u64()] } else { 0 } }
+
+/// Unpacks one recording from sounds.bin into numbers from -1 to 1. Returns how many.
+@export("prally_unpack")
+pub fn unpack(bank: [u8], sound: u32, mut out: [f32]) -> u32 {
+    if sound.to_u64() >= prally.SOUND_COUNT { return 0 }
+    let s = prally.SOUNDS[sound.to_u64()]
+    let whole = prally.unpack(bank, s.0, s.1)
+    let n = std.num.min(whole.len(), out.len())
+    for i in 0..n { out[i] = whole[i].to_f32() / 32768.0 }
+    n.to_u32()
+}
+
+/// Opens the game's own mixer. `sounds` and `music` are the files sounds.bin and music.bin, `rate` how many samples a second
+/// the loudspeaker takes. Any thread may use a mixer, but two calls for the same one must never overlap: the second would
+/// find nothing. A game, in contrast, belongs to the thread that opened it.
+@export("prally_mixer_open")
+pub fn mixer_open(sounds: [u8], music: [u8], rate: f32) -> u64 { std.hot.box_new_shared<prally.Mixer>(prally.Mixer.new(sounds, music, rate)) }
+
+/// Tells the mixer that the loudspeaker now takes another number of samples a second.
+@export("prally_mixer_retune")
+pub fn mixer_retune(mixer: u64, rate: f32) {
+    let .Some(m) = std.hot.try_box_take<prally.Mixer>(mixer) else { return }
+    m.retune(rate)
+    std.hot.box_put<prally.Mixer>(mixer, move m)
+}
+
+@export("prally_mixer_close")
+pub fn mixer_close(mixer: u64) -> bool { std.hot.try_box_drop<prally.Mixer>(mixer) }
+
+/// Passes on what the game wants to be heard. Call it once a frame.
+@export("prally_mixer_hear")
+pub fn mixer_hear(mixer: u64, game: u64) {
+    let .Some(m) = std.hot.try_box_take<prally.Mixer>(mixer) else { return }
+    if std.hot.try_box_take<prally.Game>(game) is .Some(g) {
+        m.hear(mut g.ears)
+        std.hot.box_put<prally.Game>(game, move g)
+    }
+    std.hot.box_put<prally.Mixer>(mixer, move m)
+}
+
+/// Fills `out` with the next moment of sound, left and right in turn.
+@export("prally_mixer_mix")
+pub fn mixer_mix(mixer: u64, mut out: [f32]) {
+    let .Some(m) = std.hot.try_box_take<prally.Mixer>(mixer) else {
+        for i in 0..out.len() { out[i] = 0.0 }
+        return
+    }
+    m.mix(mut out)
+    std.hot.box_put<prally.Mixer>(mixer, move m)
+}
+
+pub fn main() -> u8 { 0 }

@@ -1,0 +1,360 @@
+namespace prally
+
+/// Runs a race with the computer also driving the player's car, until everyone finishes or time runs out.
+fn auto_race(mut g: Game, limit: f32) {
+    g.begin()
+    while g.clock < limit {
+        let me = think(mut g, 0, TICK)
+        tick(mut g, me)
+        age_puffs(mut g, TICK)
+        let done = true
+        for c in g.cars { if c.finish == 0.0 { done = false } }
+        if done { return }
+    }
+}
+
+test "the circuit is one smooth closed loop" {
+    let t = Track.new()
+    let n = t.nodes.len()
+    assert t.length > 1200.0 && t.length < 1600.0
+    for i in 0..n {
+        let a = t.nodes[i]
+        let b = t.nodes[(i + 1) % n]
+        let gap = std.f32.hypot(a.x - b.x, a.y - b.y)
+        assert gap > 3.2 && gap < 4.6
+        // No corner is tighter than a car can turn.
+        assert std.f32.abs(a.bend) < 0.09
+        assert std.f32.abs(a.line) <= ROAD_HALF - 2.3
+        // And no slope is steeper than one in nine.
+        assert std.f32.abs(b.z - a.z) / gap < 0.111
+    }
+}
+
+test "nothing solid stands on the road" {
+    let t = Track.new()
+    assert t.props.len() > 250
+    for p in t.props { assert p.r == 0.0 || t.away(p.x, p.y) > ROAD_HALF + p.r + 0.4 || t.over_bridge(p.x, p.y) is .Some(_) && t.away(p.x, p.y) > ROAD_HALF + p.r + 0.15 }
+}
+
+test "everyone finishes a full race" {
+    let g = Game.new()
+    auto_race(mut g, 320.0)
+    for i in 0..g.cars.len() {
+        assert g.cars[i].finish > 60.0
+        assert g.cars[i].gone >= LAPS * g.track.nodes.len().to_i64()
+    }
+    assert g.phase == .Finished && g.best_lap > 15.0
+}
+
+test "the same race happens twice from the same start" {
+    let a = Game.new()
+    let b = Game.new()
+    auto_race(mut a, 30.0)
+    auto_race(mut b, 30.0)
+    for i in 0..a.cars.len() { assert a.cars[i].x == b.cars[i].x && a.cars[i].y == b.cars[i].y }
+}
+
+test "places are always 1 to 4 with no gaps" {
+    let g = Game.new()
+    auto_race(mut g, 45.0)
+    let sum: u64 = 0
+    for i in 0..g.cars.len() { sum += g.place(i) }
+    assert sum == 10
+}
+
+test "driving back and forth over the line earns no laps" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    let n = g.track.nodes.len()
+    for _ in 0..6u64 {
+        for k in 0..12u64 {
+            let p = g.track.nodes[(n - 6 + k) % n]
+            g.cars[0].x = p.x
+            g.cars[0].y = p.y
+            count_laps(mut g, 0)
+        }
+        for k in 0..12u64 {
+            let p = g.track.nodes[(n + 5 - k) % n]
+            g.cars[0].x = p.x
+            g.cars[0].y = p.y
+            count_laps(mut g, 0)
+        }
+    }
+    assert g.lap(0) == 1 && g.cars[0].gone < 12
+}
+
+test "a rocket hits the car in front, once" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    // Line them up on the straight, 20 metres apart, with the others out of the way.
+    for i in 0..4u64 {
+        let p = g.track.nodes[12 + i * 5]
+        g.cars[i].x = p.x
+        g.cars[i].y = p.y
+        g.cars[i].node = 12 + i * 5
+        g.cars[i].angle = std.f32.atan2(p.tx, p.ty)
+    }
+    shoot(mut g, 0)
+    assert g.rockets.len() == 1 && g.cars[0].rockets == 2
+    for _ in 0..120u64 { move_rockets(mut g, TICK) }
+    assert g.rockets.is_empty()
+    assert g.cars[1].armor < 0.75 && g.cars[1].dizzy > 0.0
+    assert g.cars[2].armor == 1.0 && g.cars[0].armor == 1.0
+}
+
+test "rockets and mines run out" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    for _ in 0..20u64 {
+        g.cars[0].reload = 0.0
+        shoot(mut g, 0)
+        g.cars[0].reload = 0.0
+        drop_mine(mut g, 0)
+    }
+    assert g.cars[0].rockets == 0 && g.cars[0].mines == 0
+    assert g.rockets.len() == 3 && g.mines.len() == 2
+}
+
+/// Drives car 0 straight on for some seconds and says how fast it went at the end and how often the nitro burned.
+fn floor_it(tank: f32, turbo: bool, seconds: f32) -> (f32, u64) {
+    let c = Car { x: 0.0, y: 0.0, angle: 0.0, turbo: tank }
+    let burned: u64 = 0
+    for _ in 0..(seconds / TICK).to_u64() {
+        c.drive(Wish { turbo }, TICK)
+        if c.burning { burned += 1 }
+    }
+    (c.speed(), burned)
+}
+
+test "an empty nitro tank stays empty however long the button is held" {
+    let plain = floor_it(0.0, false, 12.0)
+    let held = floor_it(0.0, true, 12.0)
+    assert held.1 == 0 && held.0 == plain.0
+    // A full tank burns once, for a little over two seconds, and then the car is no faster than any other.
+    let full = floor_it(1.0, true, 30.0)
+    let burst = full.1.to_f32() * TICK
+    assert burst > 2.2 && burst < 2.6
+    assert std.f32.abs(full.0 - floor_it(0.0, false, 30.0).0) < 0.2
+    // Waiting does not fill it either.
+    let c = Car { x: 0.0, y: 0.0, angle: 0.0, turbo: 0.0 }
+    for _ in 0..2400u64 { c.drive(Wish {}, TICK) }
+    assert c.turbo == 0.0
+}
+
+test "a wreck comes back on the road with armour" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    assert hurt(mut g, 0, 2.0)
+    assert g.cars[0].wrecked > 0.0
+    for _ in 0..400u64 { tick(mut g, Wish { gas: false }) }
+    assert g.cars[0].wrecked <= 0.0 && g.cars[0].armor >= 0.5
+    let c = g.cars[0]
+    assert std.f32.abs(g.track.side(c.node, c.x, c.y)) < ROAD_HALF
+}
+
+test "one press fires one rocket, even across long and short frames" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    g.key(3, true)
+    g.step(0.001)
+    g.step(0.05)
+    g.step(0.05)
+    assert g.cars[0].rockets == 2
+}
+
+test "thumbs reach the buttons they look like they touch" {
+    let g = Game.new()
+    g.resize(390.0, 844.0, 47.0, 34.0)
+    let all: [Button; 6] = [.Left, .Right, .Brake, .Rocket, .Mine, .Turbo]
+    for b in all {
+        let p = g.view.button(b)
+        assert hit(g.view, p.0, p.1) == .Some(b)
+    }
+    // Sliding from one arrow to the other changes the steering without lifting.
+    let l = g.view.button(.Left)
+    let r = g.view.button(.Right)
+    g.touch(1, 0, l.0, l.1)
+    assert g.pad.held(.Left) && !g.pad.held(.Right)
+    g.touch(1, 1, r.0, r.1)
+    assert !g.pad.held(.Left) && g.pad.held(.Right)
+    g.touch(1, 2, r.0, r.1)
+    assert !g.pad.held(.Right)
+}
+
+test "every frame of a race draws a sane picture" {
+    let g = Game.new()
+    let l = g.lay_ground()
+    assert l.corners.len() < 125000 && l.order.len() < 640000
+    for k in l.order { assert k.to_u64() < l.corners.len() }
+    g.begin()
+    for turn in 0..30u64 {
+        if turn == 15 { g.view.fixed = true }
+        for _ in 0..20u64 { g.step(0.0333) }
+        g.draw()
+        let s = g.stage
+        assert s.loose.len() % 3 == 0 && s.loose.len() > 300 && s.loose.len() < 40000
+        assert s.things.len() > 40 && s.things.len() < 1500 && s.batches.len() < 300
+        for v in s.loose { assert std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z) }
+        for t in s.things { assert std.f32.is_finite(t.ax + t.bx + t.cx + t.px + t.ay + t.by + t.cy + t.py + t.az + t.bz + t.cz + t.pz) }
+        for b in s.batches { assert if b.many == 0 { (b.first + b.count).to_u64() <= s.loose.len() } else { b.look == LOOK_GROUND || b.look == LOOK_WATER || (b.from + b.many).to_u64() <= s.things.len() } }
+    }
+}
+
+/// Runs a race with the computer driving and calls the camera every sixtieth of a second, as an app does.
+/// Returns the furthest the car got from its usual place, in parts of the screen, and the fastest the world turned.
+fn watch(fixed: bool) -> (f32, f32, f32) {
+    let g = Game.new()
+    g.view.fixed = fixed
+    g.begin()
+    let out: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for k in 0..3600u64 {
+        let me = think(mut g, 0, TICK)
+        tick(mut g, me)
+        me = think(mut g, 0, TICK)
+        tick(mut g, me)
+        g.view.chase(g.track, g.cars[0], false, 0.0166667)
+        if k < 420 || g.cars[0].wrecked > 0.0 || g.cars[0].dizzy > 0.0 || g.cars[0].shielded > 0.0 { continue }
+        g.view.aim(0.0)
+        let p = g.view.on_glass(g.cars[0].x, g.cars[0].y, 0.0)
+        out.0 = std.f32.max(out.0, std.f32.abs(p.0 / g.view.w - 0.5))
+        out.1 = std.f32.max(out.1, std.f32.abs(p.1 / g.view.h - 0.6))
+        out.2 = std.f32.max(out.2, std.f32.abs(g.view.turning))
+    }
+    out
+}
+
+test "the camera keeps the car in its place and turns gently" {
+    let a = watch(false)
+    dbg("follow: sideways ${a.0} up and down ${a.1} turning ${a.2}")
+    assert a.0 < 0.2 && a.1 < 0.12 && a.2 < 1.6
+    let b = watch(true)
+    dbg("fixed: sideways ${b.0} up and down ${b.1} turning ${b.2}")
+    assert b.0 < 0.42 && b.1 < 0.42 && b.2 == 0.0
+}
+
+test "tapping the steering never turns the world" {
+    let g = Game.new()
+    g.begin()
+    g.phase = .Racing
+    for _ in 0..240u64 { g.step(0.0166667) }
+    let before = g.view.yaw
+    let car = g.cars[0].angle
+    g.key(0, true)
+    for _ in 0..12u64 { g.step(0.0166667) }
+    g.key(0, false)
+    assert std.f32.abs(tidy(g.cars[0].angle - car)) > 0.05
+    assert std.f32.abs(tidy(g.view.yaw - before)) < 0.03
+}
+
+test "the ground is level enough to race on and never swallows a crate" {
+    let t = Track.new()
+    for i in 0..t.nodes.len() {
+        for s in [-5.5f32, -2.0, 0.0, 2.0, 5.5] {
+            let p = t.at(i, s)
+            // Under the bridge the river runs; there the deck carries the cars.
+            let z = t.floor(p.0, p.1)
+            assert std.f32.abs(z - t.nodes[i].z) < (if t.over_bridge(p.0, p.1) is .Some(_) { HUMP + 0.12 } else { 0.27 })
+        }
+    }
+    // Nothing planted stands in the road, except the arches that cross it.
+    for d in t.decor {
+        if d.mesh == M_GATE || d.mesh == M_BRIDGE || d.mesh == M_BUNTING || d.mesh == M_ARCH || d.mesh == M_PIERS { continue }
+        assert t.away(d.x, d.y) > ROAD_HALF + 0.8
+    }
+}
+
+test "the camera switch works and does not start the race" {
+    let g = Game.new()
+    let p = g.view.button(.Camera)
+    g.touch(1, 0, p.0 + 30.0, p.1)
+    g.step(0.02)
+    assert g.view.fixed && g.phase == .Title
+    g.touch(1, 2, p.0, p.1)
+    g.touch(2, 0, 100.0, 200.0)
+    g.step(0.02)
+    assert g.phase == .Countdown
+}
+
+test "a call coming in freezes the race, and one tap brings it back without firing" {
+    let g = Game.new()
+    g.resize(390.0, 844.0, 47.0, 34.0)
+    g.begin()
+    g.phase = .Racing
+    g.step(0.1)
+    g.let_go()
+    let before = g.clock
+    g.step(0.1)
+    g.step(0.1)
+    assert g.paused && g.clock == before
+    let p = g.view.button(.Rocket)
+    g.touch(4, 0, p.0, p.1)
+    g.step(0.1)
+    g.touch(4, 2, p.0, p.1)
+    g.step(0.1)
+    assert !g.paused && g.clock > before && g.cars[0].rockets == 3
+}
+
+test "the pause button pauses and does nothing else" {
+    let g = Game.new()
+    g.resize(390.0, 844.0, 47.0, 34.0)
+    g.begin()
+    g.phase = .Racing
+    let p = g.view.button(.Pause)
+    g.touch(4, 0, p.0, p.1)
+    g.step(0.1)
+    assert g.paused && g.phase == .Racing
+}
+
+test "times read like a stopwatch" {
+    assert clock_text(83.46) == "1:23.4"
+    assert clock_text(5.0) == "0:05.0"
+}
+
+/// Takes a packed order apart the way Paint.java does.
+fn part(n: u64, at: u64, bits: u64) -> u64 { (n >> at) & ((1u64 << bits) - 1) }
+
+test "every drawing order of a race fits in one number" {
+    let g = Game.new()
+    let _ = g.lay_ground()
+    g.resize(1400.0, 800.0, 0.0, 0.0)
+    g.begin()
+    for turn in 0..40u64 {
+        if turn == 20 { g.resize(390.0, 844.0, 47.0, 34.0) }
+        for _ in 0..12u64 { g.step(0.0333) }
+        g.draw()
+        for b in g.stage.batches {
+            let n = b.packed()
+            assert part(n, 63, 1) == b.pass.to_u64() && part(n, 59, 4) == b.look.to_u64()
+            assert part(n, 39, 20) == b.first.to_u64() && part(n, 22, 17) == b.count.to_u64()
+            assert part(n, 11, 11) == b.from.to_u64() && part(n, 0, 11) == b.many.to_u64()
+        }
+    }
+}
+
+test "a car never stays stuck, even if nobody steers" {
+    for seed in 1..=6u32 {
+        let g = Game.new()
+        g.begin()
+        g.phase = .Racing
+        g.rng = Rng.new(seed * 7919)
+        let x: f32 = g.cars[0].x
+        let y: f32 = g.cars[0].y
+        let rest: f32 = 0.0
+        for k in 0..7200u64 {
+            // Now and then a clumsy push of the wheel, always the same way.
+            tick(mut g, Wish { steer: if k % 700 < seed.to_u64() * 14 { 1.0 } else { 0.0 } })
+            let c = g.cars[0]
+            if std.f32.hypot(c.x - x, c.y - y) > 3.0 || c.wrecked > 0.0 {
+                x = c.x
+                y = c.y
+                rest = 0.0
+            } else { rest += TICK }
+            assert rest < 4.0
+        }
+    }
+}

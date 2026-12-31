@@ -1,0 +1,124 @@
+/// Drawing on the glass: letters, pictures, lines and panels, in points from the top left of the screen.
+/// A corner's `z` tells shaders/glass.frag.glsl what it is: 0 plain, 1 a picture, 2 a letter, 3 a letter's edge,
+/// and from 100 up a rounded line.
+namespace prally
+
+@derive(Copy, Eq)
+pub enum Align { Left, Middle, Right }
+
+/// The two typefaces: heavy for numbers and names, narrow for small print.
+@derive(Copy, Eq)
+pub enum Face { Heavy, Narrow }
+
+pub fn Stage.corner(mut s: Stage, x: f32, y: f32, z: f32, u: f32, v: f32, c: u32) { s.loose.push(Loose { x, y, z, u, v, c }) }
+
+/// A picture or a letter: a box on the glass filled from a box on the badge sheet.
+fn Stage.stamp(mut s: Stage, x0: f32, y0: f32, x1: f32, y1: f32, z: f32, u0: f32, v0: f32, u1: f32, v1: f32, c: u32) {
+    s.corner(x0, y0, z, u0, v0, c)
+    s.corner(x1, y0, z, u1, v0, c)
+    s.corner(x1, y1, z, u1, v1, c)
+    s.corner(x0, y0, z, u0, v0, c)
+    s.corner(x1, y1, z, u1, v1, c)
+    s.corner(x0, y1, z, u0, v1, c)
+}
+
+pub fn Stage.rect(mut s: Stage, x0: f32, y0: f32, x1: f32, y1: f32, c: u32) { s.stamp(x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, 0.0, c) }
+
+/// A box that fades from one colour at the top to another at the bottom.
+pub fn Stage.shade(mut s: Stage, x0: f32, y0: f32, x1: f32, y1: f32, top: u32, foot: u32) {
+    s.corner(x0, y0, 0.0, 0.0, 0.0, top)
+    s.corner(x1, y0, 0.0, 0.0, 0.0, top)
+    s.corner(x1, y1, 0.0, 0.0, 0.0, foot)
+    s.corner(x0, y0, 0.0, 0.0, 0.0, top)
+    s.corner(x1, y1, 0.0, 0.0, 0.0, foot)
+    s.corner(x0, y1, 0.0, 0.0, 0.0, foot)
+}
+
+/// A slanted box, leaning like the letters.
+pub fn Stage.slab(mut s: Stage, x0: f32, y0: f32, x1: f32, y1: f32, c: u32) {
+    let k = (y1 - y0) * 0.21
+    s.corner(x0 + k, y0, 0.0, 0.0, 0.0, c)
+    s.corner(x1 + k, y0, 0.0, 0.0, 0.0, c)
+    s.corner(x1, y1, 0.0, 0.0, 0.0, c)
+    s.corner(x0 + k, y0, 0.0, 0.0, 0.0, c)
+    s.corner(x1, y1, 0.0, 0.0, 0.0, c)
+    s.corner(x0, y1, 0.0, 0.0, 0.0, c)
+}
+
+/// A line with round ends. `half` is half its thickness.
+pub fn Stage.line(mut s: Stage, x0: f32, y0: f32, x1: f32, y1: f32, half: f32, c: u32) {
+    let len = std.f32.hypot(x1 - x0, y1 - y0)
+    let dx: f32 = if len > 0.0001 { (x1 - x0) / len * half } else { half }
+    let dy: f32 = if len > 0.0001 { (y1 - y0) / len * half } else { 0.0 }
+    let k = len * 0.5 / half
+    let z = 100.0 + k
+    let e = k + 1.0
+    let ax = x0 - dx
+    let ay = y0 - dy
+    let bx = x1 + dx
+    let by = y1 + dy
+    s.corner(ax - dy, ay + dx, z, 0.0 - e, -1.0, c)
+    s.corner(bx - dy, by + dx, z, e, -1.0, c)
+    s.corner(bx + dy, by - dx, z, e, 1.0, c)
+    s.corner(ax - dy, ay + dx, z, 0.0 - e, -1.0, c)
+    s.corner(bx + dy, by - dx, z, e, 1.0, c)
+    s.corner(ax + dy, ay - dx, z, 0.0 - e, 1.0, c)
+}
+
+pub fn Stage.disc(mut s: Stage, x: f32, y: f32, r: f32, c: u32) { s.line(x, y, x, y, r, c) }
+
+/// One of the pictures named P_ in type.blood, by its middle and height.
+pub fn Stage.picture(mut s: Stage, p: [f32; 5], x: f32, y: f32, high: f32, c: u32) {
+    let half = high * 0.5
+    s.stamp(x - half * p[4], y - half, x + half * p[4], y + half, 1.0, p[0], p[1], p[2], p[3], c)
+}
+
+fn letter(face: Face, i: u64) -> [f32; 9] { if face == .Heavy { BIG[i] } else { SMALL[i] } }
+
+/// `size` is the height of a capital letter.
+pub fn text_width(words: str, size: f32, face: Face) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..words.len() {
+        w += if letter_at(words.byte(i)) is .Some(k) { letter(face, k)[8] } else { 0.36 }
+    }
+    w * size
+}
+
+fn Stage.run(mut s: Stage, words: str, x: f32, y: f32, size: f32, face: Face, z: f32, c: u32) {
+    let pen = x
+    for i in 0..words.len() {
+        let .Some(k) = letter_at(words.byte(i)) else {
+            pen += 0.36 * size
+            continue
+        }
+        let l = letter(face, k)
+        let x0 = pen + l[4] * size
+        let y0 = y - l[5] * size
+        s.stamp(x0, y0, x0 + l[6] * size, y0 + l[7] * size, z, l[0], l[1], l[2], l[3], c)
+        pen += l[8] * size
+    }
+}
+
+/// Plain letters standing on `y`.
+pub fn Stage.words(mut s: Stage, words: str, x: f32, y: f32, size: f32, face: Face, align: Align, c: u32) {
+    let left = match align {
+        .Left => x
+        .Middle => x - text_width(words, size, face) * 0.5
+        .Right => x - text_width(words, size, face)
+    }
+    s.run(words, left, y, size, face, 2.0, c)
+}
+
+/// Letters with a dark edge and a small drop, readable over anything.
+pub fn Stage.label(mut s: Stage, words: str, x: f32, y: f32, size: f32, face: Face, align: Align, c: u32) {
+    let left = match align {
+        .Left => x
+        .Middle => x - text_width(words, size, face) * 0.5
+        .Right => x - text_width(words, size, face)
+    }
+    // The edge fades with the letters.
+    let edge = 0x000a0806 | (((c >> 24) * 215 / 255) << 24)
+    s.run(words, left, y + size * 0.075, size, face, 3.0, edge)
+    s.run(words, left, y, size, face, 3.0, edge)
+    s.run(words, left, y, size, face, 2.0, c)
+}
