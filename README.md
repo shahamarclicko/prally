@@ -4,6 +4,8 @@ A 3D combat racer for phones, seen from above: three laps, three rivals, rockets
 Written from scratch in [Blood](https://blood-lang.org), with no game engine. One game, and three thin shells that run it on
 Android, iPhone and in a browser.
 
+**[Play it in your browser](https://shahamarclicko.github.io/prally/)**, on a computer or a phone. There is nothing to install.
+
 ![Three rally cars splash through a river that runs over the road. White water falls over its lower edge.](docs/ford.jpg)
 
 | ![Cows graze behind a fence beside the road](docs/meadow.jpg) | ![A red arched bridge over a river](docs/bridge.jpg) | ![A windmill in a field of mustard](docs/windmill.jpg) | ![A Ferris wheel beside a road of red earth](docs/wheel.jpg) |
@@ -14,13 +16,16 @@ camera, music and sound choices.
 
 ## Play it
 
-Everything is on the [releases page](https://github.com/shahamarclicko/prally/releases/latest).
+The quickest way is **[in your browser](https://shahamarclicko.github.io/prally/)**. On a phone, choose "Add to Home Screen" in the
+browser's menu: then it opens full screen, like an app. That is also the easiest way to play on an iPhone.
+
+The apps are on the [releases page](https://github.com/shahamarclicko/prally/releases/latest).
 
 | | How |
 |---|---|
 | **Android** | Copy `prally-android.apk` to a 64-bit phone with Android 9 or newer and open it. |
 | **iPhone** | iPhones only open apps signed with an Apple certificate. `prally-ios.ipa` has an ad hoc signature, so sign it with your own: see the top of [`ios/sign.sh`](ios/sign.sh), or use a sideloading tool. Easier: open `ios/Prally.xcodeproj` in Xcode with your own Apple ID and press Run. Needs iOS 17.4 or newer. |
-| **Computer** | Open `prally-web.html` in a browser. It also runs on phones. |
+| **Without internet** | Download `prally-web.html` and open it in a browser. |
 
 On a phone, put your thumb on the arrows to steer; the car accelerates by itself.
 On a computer: left and right arrows steer, down brakes, up is turbo, Space rocket, M mine, C camera, N music, B sound effects,
@@ -43,7 +48,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 | Command | Makes | Also needs |
 |---|---|---|
 | `blood test` | runs the tests | |
-| `./web/build.sh` | `web/dist/prally.html` | LLVM with lld (`brew install llvm lld`) |
+| `./web/build.sh` | `web/dist/prally.html`, one file, and `web/dist/site`, the same for a web server | LLVM with lld (`brew install llvm lld`) |
 | `./android/build.sh` | `android/build/prally.apk` | LLVM with lld, a JDK 17 or newer |
 | Run in Xcode | the iPhone app | Xcode 16 or newer |
 | `./art/make.sh` | all models and pictures again | see the top of that file |

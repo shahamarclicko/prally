@@ -1,4 +1,5 @@
-# Tests every change and builds all three versions. A version tag such as v0.4.0 also makes a release out of them.
+# Tests every change and builds all three versions. The newest state of main also goes online, for everybody to play:
+# https://shahamarclicko.github.io/prally/ A version tag such as v0.4.0 makes a release out of all three.
 name: Build
 
 on:
@@ -39,6 +40,24 @@ jobs:
       - run: mkdir out && cp web/dist/prally.html out/prally-web.html
       - uses: actions/upload-artifact@v7
         with: { name: web, path: out, if-no-files-found: error }
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: web/dist/site }
+
+  online:
+    name: Online
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.repository == 'shahamarclicko/prally'
+    needs: [test, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
 
   android:
     name: Android
@@ -132,7 +151,7 @@ jobs:
   # Starts the app in the iPhone simulator. That does need one of the scarce Macs, so nothing waits for it.
   simulator:
     name: iPhone simulator
-    needs: iphone-library
+    needs: [iphone-library, web]
     runs-on: macos-26
     continue-on-error: true
     timeout-minutes: 45
@@ -144,13 +163,19 @@ jobs:
       - run: |
           xcodebuild -project ios/Prally.xcodeproj -target Prally -configuration Release -sdk iphonesimulator \
             SYMROOT="$PWD/build" OBJROOT="$PWD/build/work" PRALLY_LIBRARY="$PWD/library" CODE_SIGNING_ALLOWED=NO build
-      - run: sh .github/simulator.sh build/Release-iphonesimulator/Prally.app pictures
+      - uses: actions/download-artifact@v8
+        with: { name: github-pages, path: packed }
+      - run: mkdir site && tar -xf packed/artifact.tar -C site
+      - run: sh .github/simulator.sh build/Release-iphonesimulator/Prally.app pictures site
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: simulator, path: pictures, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v7
         if: always()
         with: { path: iphone-simulator.jpg, archive: false, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { path: iphone-safari.jpg, archive: false, if-no-files-found: ignore }
 
   release:
     name: Release

@@ -7,6 +7,9 @@
 
 GitHub then runs the tests, builds all three versions and makes the release out of them.
 
+https://shahamarclicko.github.io/prally/ does not wait for a release. It follows `main`: every push goes online as soon as the
+tests have passed.
+
 ## Signing the Android app
 
 Android installs an update only if it is signed with the same key as the version before. The key of the official builds is not
