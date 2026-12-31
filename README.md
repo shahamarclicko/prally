@@ -4,7 +4,7 @@ A 3D combat racer for phones, seen from above: three laps, three rivals, rockets
 Written from scratch in [Blood](https://blood-lang.org), with no game engine. One game, and three thin shells that run it on
 Android, iPhone and in a browser.
 
-![Four rally cars splash through a river. White water falls over the edge of the road.](docs/ford.jpg)
+![Three rally cars splash through a river that runs over the road. White water falls over its lower edge.](docs/ford.jpg)
 
 | ![Cows graze behind a fence beside the road](docs/meadow.jpg) | ![A red arched bridge over a river](docs/bridge.jpg) | ![A windmill in a field of mustard](docs/windmill.jpg) | ![A Ferris wheel beside a road of red earth](docs/wheel.jpg) |
 |---|---|---|---|
@@ -95,8 +95,9 @@ If Blood stops being a good fit, only `game/` has to be rewritten; the shells, s
 
 ## Not tested yet
 
-- Neither app has run on a real phone. The Android app was installed and played in an Android 11 emulator, sound included. Its
-  real speed is unknown.
+- Neither app has run on a real phone. The Android app was installed and played in an Android 11 emulator, sound included. The
+  iPhone app was built with Xcode 26 and started in Apple's simulator, where its title screen and the race behind it look
+  right; nobody has steered a car there yet. How smoothly either runs on a real phone is unknown.
 - Nobody has listened to the sound closely. It was checked with measurements and with a program that recognises sounds.
   Loudness and balance need a pair of ears.
 

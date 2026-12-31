@@ -195,17 +195,20 @@ fn weave(mut l: Land, base: u64, wide: u64, from: u64, to: u64) {
     }
 }
 
+/// The river's surface reaches this many metres either side of its middle, over both banks.
+const REACHES: u64 = 15
+
 /// Lays the water. Its corners carry what the painter needs: which way it flows (in place of a normal), how far across
 /// and along the river (in place of texture numbers), and as marks: depth, foam, whether the bed is road, and whether it flows.
 fn flood(mut l: Land, t: Track) {
     let base = l.corners.len()
-    let wide: u64 = 25
+    let wide = REACHES * 2 + 1
     let many = t.river.mids.len() * 2 - 1
     let ford = CONTROL[AT_FORD]
     for i in 0..many {
         let m = t.river.flow(i)
         for k in 0..wide {
-            let o = k.to_f32() - 12.0
+            let o = k.to_f32() - REACHES.to_f32()
             let x = m.x + m.fy * o
             let y = m.y - m.fx * o
             // It runs thin and clear over the road, falls white over its lower edge, and calms down further on.
@@ -216,8 +219,9 @@ fn flood(mut l: Land, t: Track) {
             foam = std.f32.max(foam, t.river.churned(x, y, m))
             let road = if near { 1.0 - std.f32.smoothstep(6.0, 8.5, off) } else { 0.0 }
             let inside = x > LAND_X && x < LAND_X + LAND_W && y > LAND_Y && y < LAND_Y + LAND_H
-            let deep = if inside { sound_out(t, x, y, RIVER_Z) } else { 0.0 }
-            l.corners.push(Corner { x, y, z: RIVER_Z, n: pack_normal(m.fx, m.fy, 0.0), uv: pack_uv(o / 24.0 + 0.5, i.to_f32() / 1024.0), c: pack_marks(deep, foam, road, 1.0) })
+            // Hollows beside the road may lie as low as the river. The water thins out in them before its surface ends.
+            let deep = if inside { std.f32.min(sound_out(t, x, y, RIVER_Z), 0.25 + 0.025 * (REACHES.to_f32() - std.f32.abs(o))) } else { 0.0 }
+            l.corners.push(Corner { x, y, z: RIVER_Z, n: pack_normal(m.fx, m.fy, 0.0), uv: pack_uv(o / 32.0 + 0.5, i.to_f32() / 1024.0), c: pack_marks(deep, foam, road, 1.0) })
         }
     }
     let i: u64 = 0
@@ -226,7 +230,7 @@ fn flood(mut l: Land, t: Track) {
         let first = l.order.len()
         weave(mut l, base, wide, i, last)
         let m = t.river.flow((i + last) / 2)
-        if l.order.len() > first { l.tiles.push(Tile { x: m.x, y: m.y, z: RIVER_Z, r: 15.0, first: first.to_u32(), count: (l.order.len() - first).to_u32(), wet: true }) }
+        if l.order.len() > first { l.tiles.push(Tile { x: m.x, y: m.y, z: RIVER_Z, r: 17.0, first: first.to_u32(), count: (l.order.len() - first).to_u32(), wet: true }) }
         i = last
     }
     // Still water: a grid over each field and pond.

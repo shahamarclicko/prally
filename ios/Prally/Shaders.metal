@@ -1680,20 +1680,22 @@ fragment water_frag_out water_frag(water_frag_in in [[stage_in]], constant Frame
     float t = _24.cam.w;
     float runs = in.v_mark.w;
     float deep = (in.v_mark.x * 4.0) - 1.0;
-    deep += (((waves.sample(wavesSmplr, (in.v_place.xy / float2(9.69999980926513671875))).w - 0.5) * 0.17000000178813934326171875) * (1.0 - smoothstep(0.0500000007450580596923828125, 0.4000000059604644775390625, abs(deep))));
     float field = smoothstep(0.3499999940395355224609375, 0.5, in.v_mark.z) * (1.0 - runs);
+    float uneven = waves.sample(wavesSmplr, (in.v_place.xy / float2(9.69999980926513671875))).w + (0.3499999940395355224609375 * (waves.sample(wavesSmplr, ((in.v_place.xy / float2(2.900000095367431640625)) + float2(0.60000002384185791015625))).w - 0.5));
+    deep -= ((((0.02999999932944774627685546875 + (0.14000000059604644775390625 * uneven)) + (0.017999999225139617919921875 * sin((t * 0.89999997615814208984375) + (uneven * 12.0)))) * (1.0 - smoothstep(0.0, 0.23999999463558197021484375, deep))) * (1.0 - field));
+    float over = in.v_mark.z * runs;
     float2 w = in.v_place.xy;
     float2 way = fast::normalize(in.v_normal.xy + float2(0.0, 9.9999997473787516355514526367188e-05));
-    float2 _340;
+    float2 _372;
     if (runs > 0.5)
     {
-        _340 = float2((in.v_spot.x - 0.5) * 24.0, in.v_spot.y * 1024.0);
+        _372 = float2((in.v_spot.x - 0.5) * 32.0, in.v_spot.y * 1024.0);
     }
     else
     {
-        _340 = w;
+        _372 = w;
     }
-    float2 p = _340;
+    float2 p = _372;
     float quick = mix(0.119999997317790985107421875, mix(2.5, 0.5, smoothstep(2.5, 9.0, abs(p.x))), runs);
     float beat = t / 2.7999999523162841796875;
     float2 part = fract(float2(beat, beat + 0.5));
@@ -1707,22 +1709,22 @@ fragment water_frag_out water_frag(water_frag_in in [[stage_in]], constant Frame
     float gust = waves.sample(wavesSmplr, (((p - ((float2(0.4000000059604644775390625, 1.2999999523162841796875) * runs) * t)) / float2(43.0)) + float2(0.12999999523162841796875))).w;
     float ruffled = ((smoothstep(0.300000011920928955078125, 0.660000026226043701171875, gust) * 0.800000011920928955078125) + 0.4000000059604644775390625) + (0.3499999940395355224609375 * in.v_mark.y);
     float2 s = ((((((a.xy - float2(0.5)) * 1.14999997615814208984375) + ((b.yx - float2(0.5)) * 0.75)) + ((c.xy - float2(0.5)) * 0.4000000059604644775390625)) * ruffled) * mix(0.550000011920928955078125, 1.0, runs)) * smoothstep(-0.0199999995529651641845703125, 0.3499999940395355224609375, deep);
-    float2 _540;
+    float2 _574;
     if (runs > 0.5)
     {
-        _540 = (float2(way.y, -way.x) * s.x) + (way * s.y);
+        _574 = (float2(way.y, -way.x) * s.x) + (way * s.y);
     }
     else
     {
-        _540 = s;
+        _574 = s;
     }
-    float2 slope = _540;
+    float2 slope = _574;
     float3 v = fast::normalize(_24.cam.xyz - in.v_place);
     float3 n = fast::normalize(float3(-slope, 1.0));
     float3 param = in.v_place;
     float3 param_1 = float3(0.0, 0.0, 1.0);
     float sunny = lit_water_frag(param, param_1, _24, shade, shadeSmplr);
-    float thick = 1.0 - exp((-fast::max(deep, 0.0)) * mix(0.800000011920928955078125, 2.599999904632568359375, field));
+    float thick = 1.0 - exp((-fast::max(deep, 0.0)) * (mix(0.800000011920928955078125, 2.599999904632568359375, field) + (2.599999904632568359375 * over)));
     float3 body = mix(float3(0.070000000298023223876953125, 0.2700000107288360595703125, 0.2150000035762786865234375), float3(0.008000000379979610443115234375, 0.09600000083446502685546875, 0.1180000007152557373046875), float3(smoothstep(0.1500000059604644775390625, 1.60000002384185791015625, deep)));
     body = mix(body, float3(0.115000002086162567138671875, 0.104999996721744537353515625, 0.0599999986588954925537109375), float3(field * 0.75));
     body *= (1.0 + (1.5 * dot(slope, _24.sunward.xy)));
@@ -1744,13 +1746,19 @@ fragment water_frag_out water_frag(water_frag_in in [[stage_in]], constant Frame
     foam *= mix(1.0, 0.25, field);
     float alpha = 1.0 - ((1.0 - thick) * (1.0 - f));
     float3 rgb = ((((body * lamp) * thick) * (1.0 - f)) + (sky * f)) + (_24.sunlight.xyz * glint);
+    float2 r1 = waves.sample(wavesSmplr, float2((p.x * 0.4000000059604644775390625) + (0.02999999932944774627685546875 * sin(p.y * 0.699999988079071044921875)), (p.y - (3.2000000476837158203125 * t)) * 0.115000002086162567138671875)).xy - float2(0.5);
+    float2 r2 = waves.sample(wavesSmplr, float2((p.x * 0.23000000417232513427734375) + 0.4000000059604644775390625, (p.y - (2.2999999523162841796875 * t)) * 0.070000000298023223876953125)).xy - float2(0.5);
+    float ripple = (((r1.x + (r1.y * 0.4000000059604644775390625)) + (r2.x * 0.800000011920928955078125)) * over) * smoothstep(0.0, 0.119999997317790985107421875, deep);
+    alpha += ((1.0 - alpha) * fast::clamp((-ripple) * 0.449999988079071044921875, 0.0, 0.4000000059604644775390625));
+    rgb += ((lamp * fast::max(ripple, 0.0)) * 0.62000000476837158203125);
+    alpha = fast::max(alpha, fast::clamp(ripple * 0.62000000476837158203125, 0.0, 0.60000002384185791015625));
     rgb = mix(rgb, float3(0.819999992847442626953125, 0.86000001430511474609375, 0.839999973773956298828125) * (((_24.sunlight.xyz * sunny) * 0.75) + _24.skylight.xyz), float3(foam));
     alpha = mix(alpha, 1.0, foam);
-    float edge = smoothstep(-0.0599999986588954925537109375, 0.0199999995529651641845703125, deep);
+    float edge = mix(smoothstep(0.0, 0.0500000007450580596923828125, deep), smoothstep(-0.0599999986588954925537109375, 0.0199999995529651641845703125, deep), field);
     float3 param_2 = rgb / float3(fast::max(alpha, 0.039999999105930328369140625));
     float3 param_3 = in.v_place;
-    float3 _937 = finish_water_frag(param_2, param_3, _24);
-    out.colour = float4(_937, 1.0) * (alpha * edge);
+    float3 _1054 = finish_water_frag(param_2, param_3, _24);
+    out.colour = float4(_1054, 1.0) * (alpha * edge);
     return out;
 }
 

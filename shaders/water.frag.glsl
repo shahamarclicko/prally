@@ -10,13 +10,16 @@ out vec4 colour;
 void main() {
     float t = cam.w;
     float runs = v_mark.a;
-    // The ground is never quite even, so the water's edge is not either.
     float deep = v_mark.r * 4.0 - 1.0;
-    deep += (texture(waves, v_place.xy / 9.7).a - 0.5) * 0.17 * (1.0 - smoothstep(0.05, 0.40, abs(deep)));
     float field = smoothstep(0.35, 0.5, v_mark.b) * (1.0 - runs);
+    // The land is made of flat triangles and would cut the water off along straight lines. So the water ends a little
+    // sooner, in a ragged line of its own that creeps up and down.
+    float uneven = texture(waves, v_place.xy / 9.7).a + 0.35 * (texture(waves, v_place.xy / 2.9 + 0.6).a - 0.5);
+    deep -= (0.03 + 0.14 * uneven + 0.018 * sin(t * 0.9 + uneven * 12.0)) * (1.0 - smoothstep(0.0, 0.24, deep)) * (1.0 - field);
+    float over = v_mark.b * runs;
     vec2 w = v_place.xy;
     vec2 way = normalize(v_normal.xy + vec2(0.0, 0.0001));
-    vec2 p = runs > 0.5 ? vec2((v_spot.x - 0.5) * 24.0, v_spot.y * 1024.0) : w;
+    vec2 p = runs > 0.5 ? vec2((v_spot.x - 0.5) * 32.0, v_spot.y * 1024.0) : w;
 
     // The current is quick in the middle and slow along the banks. A pattern pulled along at different speeds would soon be
     // torn to shreds, so there are two of them. Each is carried a few metres, then starts afresh while the other one shows.
@@ -40,7 +43,7 @@ void main() {
 
     // The water's own colour: green and light over the shallows, deep blue-green in the pools. Light falls through the
     // sides of the waves that face the sun.
-    float thick = 1.0 - exp(-max(deep, 0.0) * mix(0.80, 2.6, field));
+    float thick = 1.0 - exp(-max(deep, 0.0) * (mix(0.80, 2.6, field) + 2.6 * over));
     vec3 body = mix(vec3(0.070, 0.270, 0.215), vec3(0.008, 0.096, 0.118), smoothstep(0.15, 1.6, deep));
     body = mix(body, vec3(0.115, 0.105, 0.060), field * 0.75);
     body *= 1.0 + 1.5 * dot(slope, sunward.xy);
@@ -69,9 +72,15 @@ void main() {
 
     float alpha = 1.0 - (1.0 - thick) * (1.0 - f);
     vec3 rgb = body * lamp * thick * (1.0 - f) + sky * f + sunlight.rgb * glint;
+    // Over the road it is too thin to hide anything. Ripples drawn out by the current, light on one side and dark on the
+    // other, show that it runs.
+    vec2 r1 = texture(waves, vec2(p.x * 0.40 + 0.03 * sin(p.y * 0.7), (p.y - 3.2 * t) * 0.115)).xy - 0.5, r2 = texture(waves, vec2(p.x * 0.23 + 0.4, (p.y - 2.3 * t) * 0.070)).xy - 0.5;
+    float ripple = (r1.x + r1.y * 0.4 + r2.x * 0.8) * over * smoothstep(0.0, 0.12, deep);
+    alpha += (1.0 - alpha) * clamp(-ripple * 0.45, 0.0, 0.4);
+    rgb += lamp * max(ripple, 0.0) * 0.62;
+    alpha = max(alpha, clamp(ripple * 0.62, 0.0, 0.6));
     rgb = mix(rgb, vec3(0.82, 0.86, 0.84) * (sunlight.rgb * sunny * 0.75 + skylight.rgb), foam);
     alpha = mix(alpha, 1.0, foam);
-    // No water shows where the land stands above it.
-    float edge = smoothstep(-0.06, 0.02, deep);
+    float edge = mix(smoothstep(0.0, 0.05, deep), smoothstep(-0.06, 0.02, deep), field);
     colour = vec4(finish(rgb / max(alpha, 0.04), v_place), 1.0) * (alpha * edge);
 }
