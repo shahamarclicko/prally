@@ -4,7 +4,7 @@ A 3D combat racer for phones, seen from above: three laps, three rivals, rockets
 Written from scratch in [Blood](https://blood-lang.org), with no game engine. One game, and three thin shells that run it on
 Android, iPhone and in a browser.
 
-**[Play it in your browser](https://shahamarclicko.github.io/prally/)**, on a computer or a phone. There is nothing to install.
+**[Play it in your browser](https://srhimel.github.io/prally/)**, on a computer or a phone. There is nothing to install.
 
 ![Three rally cars splash through a river that runs over the road. White water falls over its lower edge.](docs/ford.jpg)
 
@@ -16,7 +16,7 @@ camera, music and sound choices.
 
 ## Play it
 
-The quickest way is **[in your browser](https://shahamarclicko.github.io/prally/)**. On a phone, choose "Add to Home Screen" in the
+The quickest way is **[in your browser](https://srhimel.github.io/prally/)**. On a phone, choose "Add to Home Screen" in the
 browser's menu: then it opens full screen, like an app. That is also the easiest way to play on an iPhone.
 
 The apps are on the [releases page](https://github.com/shahamarclicko/prally/releases/latest).
